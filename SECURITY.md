@@ -12,7 +12,7 @@
    - Prime-order subgroup membership (`point.is_torsion_free()`), eliminating small-subgroup ECDH key-recovery vectors.
 
 3. **Raw-Scalar RFC 8032 Signing (`CHKSIGNU` Compatible)**
-   Because stealth key derivation computes $a_{\text{stealth}} = (s_{\text{spend}} + t) \bmod L$, signing bypasses RFC 8032 SHA-512 seed clamping while deriving a deterministic, domain-separated nonce prefix (`TON-STEALTH-V1-NONCE`). Signatures are verified strictly by `ed25519-dalek::verify_strict`, `@ton/crypto::signVerify`, and TVM `CHKSIGNU` inside `@ton/sandbox` for both external and gasless internal W5 transfers.
+   Because stealth key derivation computes $`a_{\text{stealth}} = (s_{\text{spend}} + t) \bmod L`$, signing bypasses RFC 8032 SHA-512 seed clamping while deriving a deterministic, domain-separated nonce prefix (`TON-STEALTH-V1-NONCE`). Signatures are verified strictly by `ed25519-dalek::verify_strict`, `@ton/crypto::signVerify`, and TVM `CHKSIGNU` inside `@ton/sandbox` for both external and gasless internal W5 transfers.
 
 4. **Client-Side Secret Isolation**
    - All private scalars live strictly on the user's device (Telegram `SecureStorage` on Bot API 9.0+ or browser local storage fallback).
