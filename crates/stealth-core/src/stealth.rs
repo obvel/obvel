@@ -155,11 +155,12 @@ impl PreparedScanner {
         packed: &[u8],
         network: Network,
     ) -> Result<Vec<CompactScanMatch>, StealthError> {
-        if !packed.len().is_multiple_of(COMPACT_ANNOUNCEMENT_LEN) {
+        let (chunks, remainder) = packed.as_chunks::<COMPACT_ANNOUNCEMENT_LEN>();
+        if !remainder.is_empty() {
             return Err(StealthError::InvalidPublicKey);
         }
         let mut matches = Vec::new();
-        for (index, chunk) in packed.chunks_exact(COMPACT_ANNOUNCEMENT_LEN).enumerate() {
+        for (index, chunk) in chunks.iter().enumerate() {
             let mut ephemeral_pubkey = [0u8; 32];
             ephemeral_pubkey.copy_from_slice(&chunk[0..32]);
             let view_tag = chunk[32];
