@@ -237,15 +237,20 @@ export default function App() {
         }
 
         let bundle: KeyBundle | null = null;
-        const rawKeys = await secureGet(KEYS_STORAGE);
-        if (rawKeys) {
+        const keyRead = await secureGet(KEYS_STORAGE);
+        if (keyRead.status === 'error') {
+          throw new Error(keyRead.reason);
+        }
+        if (keyRead.status === 'found') {
           try {
-            const parsed = JSON.parse(rawKeys) as KeyBundle;
+            const parsed = JSON.parse(keyRead.value) as KeyBundle;
             if (parsed.meta_address && parsed.spend_scalar_hex && parsed.view_scalar_hex) {
               bundle = parsed;
+            } else {
+              throw new Error('Stored key bundle is corrupted; refusing to overwrite existing keys.');
             }
           } catch {
-            bundle = null;
+            throw new Error('Stored key bundle could not be parsed; refusing to overwrite existing keys.');
           }
         }
         if (!bundle) {

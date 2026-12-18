@@ -30,9 +30,33 @@ pub struct PaymentReceipt {
 }
 
 #[inline]
-fn update_length_prefixed(h: &mut Sha256, bytes: &[u8]) {
-    h.update((bytes.len() as u32).to_be_bytes());
-    h.update(bytes);
+pub(crate) fn append_length_prefixed(buf: &mut Vec<u8>, bytes: &[u8]) {
+    buf.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+    buf.extend_from_slice(bytes);
+}
+
+/// Canonical pre-hash serialization for v2 receipts (verified injective by Kani & Lean 4).
+pub(crate) fn receipt_preimage_bytes(
+    version: u8,
+    network: &str,
+    address: &str,
+    stealth_pubkey: &[u8; 32],
+    amount: &str,
+    note: &str,
+    issued_at: u64,
+) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(
+        RECEIPT_DOMAIN_V2.len() + 1 + 4 * 4 + network.len() + address.len() + 32 + amount.len() + note.len() + 8,
+    );
+    buf.extend_from_slice(RECEIPT_DOMAIN_V2);
+    buf.push(version);
+    append_length_prefixed(&mut buf, network.as_bytes());
+    append_length_prefixed(&mut buf, address.as_bytes());
+    buf.extend_from_slice(stealth_pubkey);
+    append_length_prefixed(&mut buf, amount.as_bytes());
+    append_length_prefixed(&mut buf, note.as_bytes());
+    buf.extend_from_slice(&issued_at.to_be_bytes());
+    buf
 }
 
 /// Unambiguous length-prefixed receipt signing digest (prevents cross-field delimiter collisions).
@@ -45,16 +69,8 @@ fn receipt_signing_digest(
     note: &str,
     issued_at: u64,
 ) -> [u8; 32] {
-    let mut h = Sha256::new();
-    h.update(RECEIPT_DOMAIN_V2);
-    h.update([version]);
-    update_length_prefixed(&mut h, network.as_bytes());
-    update_length_prefixed(&mut h, address.as_bytes());
-    h.update(stealth_pubkey);
-    update_length_prefixed(&mut h, amount.as_bytes());
-    update_length_prefixed(&mut h, note.as_bytes());
-    h.update(issued_at.to_be_bytes());
-    h.finalize().into()
+    let preimage = receipt_preimage_bytes(version, network, address, stealth_pubkey, amount, note, issued_at);
+    Sha256::digest(&preimage).into()
 }
 
 /// Signs a single-payment ownership receipt using ONLY the one-time stealth key.

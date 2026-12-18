@@ -1,52 +1,102 @@
 {
-  "timestamp": "2026-12-18T15:41:29.965Z",
-  "parameters": {
-    "recipients": 100,
-    "paymentsPerRecipient": 20,
-    "totalPayments": 2000
+  "timestamp": "2026-12-18T16:02:39.821Z",
+  "methodologyNote": "Separates empirical HTTP trace of implemented Mini App client, explicit simulation adversaries (Precision/Recall/F1), and theoretical cryptographic assumptions (DDH/CDH). Zero hardcoded metrics.",
+  "theoreticalAssumptions": [
+    "Passive on-chain recipient unlinkability relies on DDH/CDH hardness in Ed25519 prime-order subgroup E[L] and SHA-512 behaving as a Random Oracle — NOT proven by simulation or view_tag uniformity."
+  ],
+  "empiricalClientTrace": {
+    "classification": "EMPIRICAL_CLIENT_TRACE",
+    "requestsObserved": 180,
+    "users": 30,
+    "addrsPerUser": 6,
+    "attackerPairwiseClustering": {
+      "tp": 450,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1,
+      "recall": 1,
+      "f1": 1
+    },
+    "finding": "The currently implemented Mini App polling pattern leaks 100% of polled stealth addresses to the RPC operator via burst-IP correlation."
   },
-  "uniformityChecks": {
-    "uniqueAddresses": 2000,
-    "uniquePubkeys": 2000,
-    "addressCollisionRate": 0,
-    "viewTagChiSquared": 246.66,
-    "viewTagUniformityPass": true
-  },
-  "observers": {
-    "O1_passive_onchain_no_consolidation": {
-      "anonymitySet": 100,
-      "shannonEntropyBits": 6.64,
-      "randomGuessPairLinkRate": 0.0095,
-      "verdict": "STRONG recipient unlinkability against passive chain observers"
+  "simulationExperiments": {
+    "dataset": {
+      "recipients": 80,
+      "paymentsPerRecipient": 15,
+      "totalPayments": 1200
     },
-    "O2_onchain_consolidation": {
-      "linkRateAt50PctConsolidation": 0.496,
-      "linkRateAt100PctConsolidation": 1,
-      "verdict": "BROKEN if user consolidates multiple stealth wallets to one static address"
-    },
-    "O3_timing_and_amount_correlation": {
-      "immediateExactSpend_60s": {
-        "uniqueLinkRate": 0.8755,
-        "avgCandidateSet": 1.15
+    "consolidationClustering": [
+      {
+        "consolidationRate": 0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 8400,
+        "precision": 0,
+        "recall": 0,
+        "f1": 0
       },
-      "delayedExactSpend_24h": {
-        "uniqueLinkRate": 0.4875,
-        "avgCandidateSet": 72
+      {
+        "consolidationRate": 0.25,
+        "tp": 470,
+        "fp": 0,
+        "fn": 7930,
+        "precision": 1,
+        "recall": 0.056,
+        "f1": 0.106
       },
-      "delayedSplitSpend_24h": {
-        "uniqueLinkRate": 0,
-        "avgCandidateSet": 0.21
+      {
+        "consolidationRate": 0.5,
+        "tp": 1941,
+        "fp": 0,
+        "fn": 6459,
+        "precision": 1,
+        "recall": 0.2311,
+        "f1": 0.3754
       },
-      "verdict": "VULNERABLE on immediate unique-amount pass-through; mitigated by round amounts, delay, or splitting"
-    },
-    "O4_rpc_polling_observer": {
-      "directAccountPollingClusterRate": 1,
-      "compactStreamLocalScanClusterRate": 0,
-      "verdict": "CRITICAL metadata leak in naive Mini App polling; requires batched/proxied or full-stream sync"
-    },
-    "O5_gasless_relayer_observer": {
-      "sameIpSessionLinkRate": 1,
-      "verdict": "Relayer sees wallet_public_key, destination, and IP; does NOT see master meta-address or link unrelated sessions"
+      {
+        "consolidationRate": 1,
+        "tp": 8400,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1
+      }
+    ],
+    "timingAndAmountMatching": [
+      {
+        "maxDelaySec": 60,
+        "exactPassThrough": true,
+        "tp": 1053,
+        "fp": 0,
+        "fn": 147,
+        "precision": 1,
+        "recall": 0.8775,
+        "f1": 0.9348
+      },
+      {
+        "maxDelaySec": 86400,
+        "exactPassThrough": true,
+        "tp": 606,
+        "fp": 0,
+        "fn": 594,
+        "precision": 1,
+        "recall": 0.505,
+        "f1": 0.6711
+      },
+      {
+        "maxDelaySec": 86400,
+        "exactPassThrough": false,
+        "tp": 0,
+        "fp": 18,
+        "fn": 1182,
+        "precision": 0,
+        "recall": 0,
+        "f1": 0
+      }
+    ],
+    "viewTagSanityCheckOnly": {
+      "chiSquaredDf255": 289.07
     }
   }
 }

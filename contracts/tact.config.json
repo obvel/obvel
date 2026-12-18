@@ -1,0 +1,13 @@
+{
+  "projects": [
+    {
+      "name": "registry",
+      "path": "./registry.tact",
+      "output": "./build",
+      "options": {
+        "debug": false,
+        "external": false
+      }
+    }
+  ]
+}

@@ -18,13 +18,14 @@ import {
 } from '@ton/core';
 import { WalletContractV5R1 } from '@ton/ton';
 import { sign_stealth_ton_hash, verify_ton_signature } from './wasm/stealth_wasm.js';
+import {
+  MAX_GASLESS_COMMISSION_MICRO_USDT,
+  TEP74_TRANSFER_OPCODE,
+  verifyRelayerMessagesBeforeSign,
+} from '../../sdk/typescript/src/gasless-guard.mjs';
 
 export const USDT_MASTER_MAINNET = 'EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs';
 export const USDT_MASTER_TESTNET = 'kQD0GKBM8ZbryVk2aESmzfU6b9b_8era_IkvBSELujFZPsyy';
-
-const TEP74_TRANSFER_OPCODE = 0x0f8a7ea5;
-// Hard safety ceiling: refuse to sign any relayer commission exceeding 2.00 USDT (2_000_000 micro-USDT)
-const MAX_GASLESS_COMMISSION_MICRO_USDT = 2_000_000n;
 
 function apiBase(isTestnet: boolean): string {
   return isTestnet ? 'https://testnet.tonapi.io' : 'https://tonapi.io';
@@ -81,74 +82,6 @@ function buildRelaxedJettonTransferBocHex(
     body: buildTep74TransferCell(amountMicro, destAddr, destAddr),
   });
   return beginCell().store(storeMessageRelaxed(relaxedMsg)).endCell().toBoc().toString('hex');
-}
-
-/**
- * Cryptographically inspects every message returned by an untrusted gasless relayer BEFORE signing.
- * Prevents a compromised or MITM relayer from redirecting user USDT or inflating gas commission.
- */
-function verifyRelayerMessagesBeforeSign(params: {
-  estimate: GaslessEstimateResponse;
-  expectedJettonWallet: Address;
-  expectedDest: Address;
-  expectedNetAmount: bigint;
-  maxCommission: bigint;
-}): void {
-  const { estimate, expectedJettonWallet, expectedDest, expectedNetAmount, maxCommission } = params;
-  const msgs = estimate.messages;
-  if (!Array.isArray(msgs) || msgs.length === 0 || msgs.length > 2) {
-    throw new Error(`Relayer returned unexpected message count (${msgs?.length ?? 0}); refusing to sign.`);
-  }
-
-  const relayAddr = Address.parse(estimate.relay_address);
-  const declaredCommission = BigInt(estimate.commission ?? '0');
-  if (declaredCommission <= 0n || declaredCommission > maxCommission) {
-    throw new Error(
-      `Relayer commission (${declaredCommission} micro-USDT) exceeds safety ceiling (${maxCommission}).`
-    );
-  }
-
-  let sawUserTransfer = false;
-  let sawCommissionTransfer = false;
-
-  for (const m of msgs) {
-    const target = Address.parse(m.address);
-    if (!target.equals(expectedJettonWallet)) {
-      throw new Error(
-        `Relayer injected unauthorized target contract ${target.toRawString()}; refusing to sign.`
-      );
-    }
-    if (!m.payload) {
-      throw new Error('Relayer returned jetton message without TEP-74 payload; refusing to sign.');
-    }
-    const slice = Cell.fromHex(m.payload).beginParse();
-    const opcode = slice.loadUint(32);
-    if (opcode !== TEP74_TRANSFER_OPCODE) {
-      throw new Error(`Relayer injected non-TEP-74 opcode 0x${opcode.toString(16)}; refusing to sign.`);
-    }
-    slice.loadUint(64); // query_id
-    const jettonAmount = slice.loadCoins();
-    const recipient = slice.loadAddress();
-
-    if (recipient.equals(expectedDest) && jettonAmount === expectedNetAmount && !sawUserTransfer) {
-      sawUserTransfer = true;
-    } else if (
-      recipient.equals(relayAddr) &&
-      jettonAmount <= declaredCommission &&
-      jettonAmount <= maxCommission &&
-      !sawCommissionTransfer
-    ) {
-      sawCommissionTransfer = true;
-    } else {
-      throw new Error(
-        `Relayer altered recipient (${recipient.toRawString()}) or amount (${jettonAmount}); refusing to sign.`
-      );
-    }
-  }
-
-  if (!sawUserTransfer) {
-    throw new Error('Relayer omitted expected user USDT transfer; refusing to sign.');
-  }
 }
 
 export async function fetchStealthWalletBalances(
@@ -314,22 +247,41 @@ export async function withdrawStealthWallet(params: {
     }
 
     // Pass 2: Request final SignRawParams for exact net amount = balance - commission
-    const netUsdtMicro = balances.usdtMicro - estimatedCommission;
-    const finalBoc = buildRelaxedJettonTransferBocHex(senderJettonWallet, netUsdtMicro, destAddr);
-    const estimate = await requestGaslessEstimate(
+    let netUsdtMicro = balances.usdtMicro - estimatedCommission;
+    let estimate = await requestGaslessEstimate(
       base,
       usdtMaster,
       wallet.address.toRawString(),
       stealthPubkeyHex,
-      finalBoc
+      buildRelaxedJettonTransferBocHex(senderJettonWallet, netUsdtMicro, destAddr)
     );
 
-    // Verify every relayer-returned message BEFORE signing inside WASM
+    // Handle Pass 1 -> Pass 2 commission shift safely (1 bounded re-quote)
+    const secondCommission = BigInt(estimate.commission ?? '0');
+    if (secondCommission > estimatedCommission) {
+      if (secondCommission > MAX_GASLESS_COMMISSION_MICRO_USDT || balances.usdtMicro <= secondCommission) {
+        throw new Error(`Relayer commission jumped (${estimatedCommission} -> ${secondCommission}); aborting.`);
+      }
+      netUsdtMicro = balances.usdtMicro - secondCommission;
+      estimate = await requestGaslessEstimate(
+        base,
+        usdtMaster,
+        wallet.address.toRawString(),
+        stealthPubkeyHex,
+        buildRelaxedJettonTransferBocHex(senderJettonWallet, netUsdtMicro, destAddr)
+      );
+    }
+
+    // Strict full-field TEP-74 + TON cap + valid_until + response_destination verification BEFORE WASM sign
     verifyRelayerMessagesBeforeSign({
+      Address,
+      Cell,
       estimate,
+      expectedWallet: wallet.address,
       expectedJettonWallet: senderJettonWallet,
       expectedDest: destAddr,
       expectedNetAmount: netUsdtMicro,
+      walletUsdtBalance: balances.usdtMicro,
       maxCommission: MAX_GASLESS_COMMISSION_MICRO_USDT,
     });
 

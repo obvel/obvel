@@ -4,6 +4,10 @@ skills-lock.json
 *.tsbuildinfo
 verify-ton/node_modules
 verify-ton/wasm-pkg
+contracts/node_modules
+contracts/package-lock.json
+contracts/build/*
+!contracts/build/registry_StealthAnnouncementRegistry.code.boc
 miniapp/node_modules
 miniapp/dist
 miniapp/src/wasm

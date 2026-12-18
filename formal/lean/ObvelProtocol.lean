@@ -122,6 +122,15 @@ theorem list_take_append_eq {α : Type} (a b c d : List α)
       have ⟨hxs, hbd⟩ := ih ys hlen happ.2
       exact ⟨by rw [happ.1, hxs], hbd⟩
 
+theorem map_toNat_injective :
+    ∀ (xs ys : List UInt8),
+      xs.map (fun b => b.toNat) = ys.map (fun b => b.toNat) → xs = ys
+  | [], [], _ => rfl
+  | x :: xs, y :: ys, h => by
+    simp only [List.map_cons, List.cons.injEq] at h
+    have hxy : x = y := UInt8.eq_of_val_eq (Fin.ext (by simpa [UInt8.toNat] using h.1))
+    rw [hxy, map_toNat_injective xs ys h.2]
+
 theorem length_prefixed_pair_injective (a1 b1 a2 b2 : List UInt8)
     (h : encodeLP a1 ++ encodeLP b1 = encodeLP a2 ++ encodeLP b2) :
     a1 = a2 ∧ b1 = b2 := by
@@ -130,28 +139,7 @@ theorem length_prefixed_pair_injective (a1 b1 a2 b2 : List UInt8)
   have hLenA : (a1.map (fun b => b.toNat)).length = (a2.map (fun b => b.toNat)).length := by
     simp [h.1]
   have ⟨hMapA, hRest⟩ := list_take_append_eq _ _ _ _ hLenA h.2
-  have hA : a1 = a2 := by
-    induction a1 generalizing a2 with
-    | nil => cases a2 <;> simp_all
-    | cons x xs ih =>
-      cases a2 with
-      | nil => simp_all
-      | cons y ys =>
-        simp only [List.map_cons, List.cons.injEq] at hMapA
-        have hxy : x = y := UInt8.eq_of_val_eq (by exact Fin.ext (by simpa [UInt8.toNat] using hMapA.1))
-        exact by rw [hxy, ih ys hMapA.2]
   simp only [List.cons.injEq] at hRest
-  have hB : b1 = b2 := by
-    have hMapB := hRest.2
-    induction b1 generalizing b2 with
-    | nil => cases b2 <;> simp_all
-    | cons x xs ih =>
-      cases b2 with
-      | nil => simp_all
-      | cons y ys =>
-        simp only [List.map_cons, List.cons.injEq] at hMapB
-        have hxy : x = y := UInt8.eq_of_val_eq (by exact Fin.ext (by simpa [UInt8.toNat] using hMapB.1))
-        exact by rw [hxy, ih ys hMapB.2]
-  exact ⟨hA, hB⟩
+  exact ⟨map_toNat_injective a1 a2 hMapA, map_toNat_injective b1 b2 hRest.2⟩
 
 end Obvel

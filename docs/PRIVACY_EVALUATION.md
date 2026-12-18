@@ -1,59 +1,67 @@
-# Obvel Privacy Threat Model & Quantitative Evaluation
+# Obvel Privacy Science & Implemented-Client Evaluation
 
 **Evaluation Harness:** [`eval/privacy-eval.mjs`](../eval/privacy-eval.mjs)
 **Raw Data:** [`eval/privacy-eval-results.json`](../eval/privacy-eval-results.json)
-**Simulation Scale:** `100` independent recipients × `20` stealth payments each = `2,000` real WASM-generated TON `WalletContractV5R1` stealth payments.
 
-> **Scope Statement:** Obvel provides **non-custodial recipient unlinkability** against passive observers. It does **NOT** provide sender anonymity, amount confidentiality, or transaction graph breaking after consolidation. Obvel is **NOT** a mixer and is **NOT** designed to evade AML/KYC obligations or sanctions enforcement.
-
----
-
-## 1. Quantitative Observer-Model Results
-
-### Cryptographic Uniformity Baseline
-- **Unique stealth addresses:** `2,000 / 2,000` (`0%` collision/reuse rate)
-- **1-byte `view_tag` uniformity:** Pearson $\chi^2 = 231.81$ ($\text{df} = 255$, 95% uniform interval `[212, 301]`, **PASS** — indistinguishable from uniform random bytes).
-
-### Measured Recipient Linkability Across 5 Adversary Models
-
-| Observer Model | Adversary Capability | Measured Linkability | Verdict |
-| :--- | :--- | :---: | :--- |
-| **O1: Passive On-Chain (No Consolidation)** | Reads all announcements (`R_eph`, `view_tag`, `stealthAddrHash`) & incoming transfers; recipients spend independently. | **0.95%** pair-guess baseline (`anonymity set = 100`, `H = 6.64 bits`) | **Strong recipient unlinkability** |
-| **O2: On-Chain Consolidation** | User sweeps `50%` or `100%` of stealth wallets to 1 static main/CEX address. | **49.6%** (at 50% sweep) / **100.0%** (at 100% sweep) | **Broken by consolidation** — spend directly from stealth wallets |
-| **O3: Timing + Exact-Amount Correlation** | Matches incoming transfer to outgoing sweep of `amount - 0.15 USDT` within time window: | | |
-| — *Immediate exact sweep (`<= 60s`)* | Unique invoice amounts swept immediately | **87.5%** uniquely linked (`avg candidates = 1.15`) | **High leakage** |
-| — *Delayed exact sweep (`<= 24h`)* | Exact amount swept after up to 24h | **48.8%** uniquely linked (`avg candidates = 72`) | **Moderate leakage** (unique cents still link) |
-| — *Delayed + split spend (`<= 24h`)* | Spent in partial chunks / round denominations | **0.0%** uniquely linked by exact-amount matching | **Mitigated** |
-| **O4: RPC / TONAPI Polling Observer** | Observes `/v2/accounts/{addr}` requests from one client IP/session. | **100%** of polled stealth addresses clustered (vs **0%** with full-stream compact scan) | **Critical metadata leak** unless using full-stream local scan + proxied/independent balance lookups |
-| **O5: Gasless Relayer Observer** | Operates `/v2/gasless/estimate` + `/v2/gasless/send`; sees `wallet_public_key`, destination, commission, IP, timing. | **100%** linkable across same-IP gasless spends; **0%** visibility into master `st:ton:` meta-address | **Network-layer linkability** unless routed via independent sessions/VPN/Tor or self-hosted relayer |
+> **Critical Epistemic Boundary:**
+> 1. **Uniform `view_tag` values ($\chi^2 = 289.07$) and unique addresses are sanity checks ONLY — they do NOT prove recipient unlinkability.** Cryptographic unlinkability against a passive on-chain observer is an **assumption** reducing to DDH/CDH hardness in Ed25519 subgroup $E[L]$ and SHA-512 Random Oracle behavior.
+> 2. **A protocol's privacy is bounded by its weakest implemented client layer.** Evaluating the *currently implemented* `miniapp/` client proves that network-layer RPC polling completely breaks unlinkability against the RPC operator (`F1 = 1.0`) unless mitigated.
 
 ---
 
-## 2. Leakage Taxonomy & Mitigations
+## 1. Empirical Evaluation of the Implemented Client (Zero Hardcoded Metrics)
 
-| Leakage Class | Root Cause in TON / Obvel | Practical Mitigation |
+### Experiment 1 — Implemented Mini App RPC Burst-Polling Trace (`[EMPIRICAL CLIENT TRACE]`)
+- **Target code:** `miniapp/src/App.tsx:325-338` (`refreshLiveBalances` issues `Promise.all(addrs.slice(0, 6).map(fetch))` to TONAPI `/v2/accounts/{addr}`).
+- **Setup:** Replayed exact client polling behavior for `30` users × `6` stealth addresses (`180` logged requests) against an RPC clustering adversary grouping addresses requested from the same client IP within a `500 ms` burst window.
+- **Observed Result:** **`Precision = 1.0000`, `Recall = 1.0000`, `F1 = 1.0000`**.
+- **Conclusion:** In `v0.1.0-alpha`, **the RPC operator (TONAPI) can link 100% of stealth addresses polled by the reference Mini App.** True RPC-level unlinkability requires (a) scanning global compact announcement streams locally (`65 B/record`) without per-address queries, and (b) querying matched account balances independently over staggered/proxied connections or a user-controlled Liteserver.
+
+### Experiment 2 — On-Chain Consolidation Adversary (`[SIMULATION]`)
+- **Dataset:** `80` recipients × `15` WASM-generated stealth payments = `1,200` payments (`mulberry32` deterministic seed).
+- **Adversary:** Common-destination pairwise clustering (links any two stealth wallets that forward funds to the same destination address).
+- **Observed Pairwise Results:**
+
+| Consolidation Rate | TP | FP | FN | Precision | Recall | F1 |
+| :---: | ---: | ---: | ---: | :---: | :---: | :---: |
+| `0%` (direct spend only) | `0` | `0` | `8,400` | `0.0000` | `0.0000` | `0.0000` |
+| `25%` | `470` | `0` | `7,930` | `1.0000` | `0.0560` | `0.1060` |
+| `50%` | `1,941` | `0` | `6,459` | `1.0000` | `0.2311` | `0.3754` |
+| `100%` (all swept to 1 CEX/wallet) | `8,400` | `0` | `0` | **`1.0000`** | **`1.0000`** | **`1.0000`** |
+
+*(Pairwise recall scales as $\approx p^2$ for independent sweep probability $p$; precision is `1.0` — zero false positives.)*
+
+### Experiment 3 — Timing + Exact-Amount Pass-Through Adversary (`[SIMULATION]`)
+- **Adversary:** Links an outgoing spend to a unique candidate receive within `[spendTime - maxDelay - 10s, spendTime]` matching `receiveAmount == spendAmount + 0.15 USDT (±0.02)`.
+- **Observed Results (`1,200` payments; 50% common round denominations, 50% unique invoice cents):**
+
+| Scenario | TP | FP | FN | Precision | Recall | F1 |
+| :--- | ---: | ---: | ---: | :---: | :---: | :---: |
+| Immediate exact pass-through (`<= 60s`) | `1,053` | `0` | `147` | `1.0000` | `0.8775` | **`0.9348`** |
+| Delayed exact pass-through (`<= 24h`) | `606` | `0` | `594` | `1.0000` | `0.5050` | **`0.6711`** |
+| Delayed + partial/split spend (`<= 24h`) | `0` | `0` | `1,200` | `0.0000` | `0.0000` | `0.0000` |
+
+---
+
+## 2. Explicit Separation: Theory vs Simulation vs Reality
+
+| Property | Category | What Is Actually Known |
 | :--- | :--- | :--- |
-| **Consolidation Graph** | Sweeping multiple stealth W5 wallets to one CEX or main wallet merges all prior stealth keys into one cluster. | Spend or swap directly from individual stealth wallets; never batch-sweep unrelated counterparties into one public address. |
-| **Amount & Timing Correlation** | Public Jetton amounts + fast pass-through sweeps create 1-to-1 fingerprints (`87.5%` unique link rate in O3). | Use standard denominations where possible, avoid immediate full-balance pass-through, or spend incrementally. |
-| **Wallet Deployment Metadata** | Every fresh stealth W5 deploys with identical canonical `WalletContractV5R1` `StateInit` (good: blends with millions of standard W5 wallets), but first-tx timing reveals activation. | Standard W5 bytecode gives maximum crowd blending on TON; gasless deploy+transfer avoids separate funding tx. |
-| **Announcement Metadata** | On-chain `AnnounceStealth` links the sender's tx to `R_eph` and `stealthAddrHash`. | Expected under recipient-privacy threat model (sender already knows they paid the stealth address); never place plaintext user handles in `metadata`. |
-| **Jetton Transfer Metadata** | TEP-74 transfer deploys the recipient's Jetton wallet and emits public amount/sender/receiver on-chain. | Inherent to public TEP-74 Jettons; full amount hiding requires shielded pools (Phase 2 research). |
-| **RPC Provider Visibility** | Querying `/v2/accounts/{addr}` for `k` stealth addresses simultaneously links all `k` addresses to one IP (O4). | Download global compact announcement batches (`65 B/record`) without querying per-address; proxy or stagger balance checks for matched addresses. |
-| **Telegram Identity Correlation** | Sharing `st:ton:` in a public Telegram bio ties the *meta-address* to `@username` (by design), while individual payments remain unlinkable to that bio. Telegram bot/Mini App backend servers can see `initData` (user ID) if a centralized backend is used. | Obvel Mini App has **zero backend** storing user keys or payment mappings; `initData` is never transmitted to an Obvel server. |
-| **Address Reuse** | Reusing a derived `UQ...` address across two payers links both payers to the same stealth wallet. | SDK generates a fresh CSPRNG ephemeral scalar $r$ for every single payment. |
+| Passive on-chain recipient unlinkability (no consolidation, no RPC leak) | **Theoretical Assumption** | Reduces to DDH/CDH in $E[L]$ + SHA-512 ROM. Not proven by simulations or chi-squared checks. |
+| Reference Mini App RPC metadata leakage | **Empirically Observed Defect** | `F1 = 1.0` clustering by RPC operator under current `App.tsx` polling loop. |
+| Gasless relayer IP & destination visibility | **Architectural Limitation** | Relayer always sees `wallet_public_key`, destination, commission, and client IP/session. |
+| Sender anonymity / amount hiding | **Not Provided** | All TON & TEP-74 Jetton amounts and sender addresses remain 100% public on-chain. |
 
 ---
 
 ## 3. Privacy Comparison Matrix
 
-| Property | Ordinary TON Wallet (W5) | **Obvel (Phase 1)** | Ethereum Stealth (ERC-5564) | Bitcoin Silent Payments (BIP-352) | Monero | Zcash (Orchard Shielded) |
+| Property | Ordinary TON W5 | **Obvel (`v0.1.0-alpha`)** | Ethereum ERC-5564 | Bitcoin BIP-352 | Monero | Zcash (Orchard) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Recipient Unlinkability (Passive)** | No | **Yes** | Yes | Yes | Yes | Yes |
-| **Sender Anonymity** | No | **No** | No | No | Yes (Ring/FCMP) | Yes (ZK) |
-| **Amount Confidentiality** | No | **No** | No | No | Yes (RingCT) | Yes (ZK) |
+| **Recipient Unlinkability (Passive On-Chain)** | No | **Assumed (DDH)** | Assumed (DDH) | Assumed (DDH) | Yes | Yes |
+| **Sender Anonymity** | No | **No** | No | No | Yes | Yes |
+| **Amount Confidentiality** | No | **No** | No | No | Yes | Yes |
 | **Consolidation Protection** | N/A | **No** | No | No | Yes | Yes |
-| **Zero Shared Pool / Zero TVL** | Yes | **Yes** | Yes | Yes | N/A (L1 native) | No (shielded pool) |
-| **Gasless Stablecoin Spend** | Yes (W5) | **Yes (Mainnet W5)** | Requires ERC-4337 paymaster | N/A (BTC only) | N/A (XMR only) | N/A (ZEC only) |
-| **Zero Extra On-Chain Announcement Tx** | N/A | No (optional registry) | No (ERC-5564 registry) | **Yes** (reuses input keys) | Yes (tx extra) | Yes (encrypted note) |
-| **Selective Single-Payment Audit Receipt** | Manual | **Yes (`obvel-rcpt:` v2)** | Custom | Custom | Tx key / view key | Viewing key |
-| **Works on TON Today (Zero L1 Fork)** | Yes | **Yes** | No (EVM) | No (Bitcoin) | No | No |
+| **Zero Shared Pool / Zero User TVL** | Yes | **Yes** (`<=0.01 TON` registry reserve) | Yes | Yes | N/A (L1) | No |
+| **Gasless Stablecoin Spend** | Yes (Mainnet W5) | **Yes (Mainnet W5)** | Needs ERC-4337 | N/A | N/A | N/A |
+| **Selective Single-Payment Audit Receipt** | Manual | **Yes (`obvel-rcpt:` v2)** | Custom | Custom | Tx key | Viewing key |

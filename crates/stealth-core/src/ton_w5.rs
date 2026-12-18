@@ -69,6 +69,10 @@ impl BitBuilder {
         Self { bits: Vec::new() }
     }
 
+    pub fn bit_len(&self) -> usize {
+        self.bits.len()
+    }
+
     pub fn store_bit(&mut self, bit: bool) -> &mut Self {
         self.bits.push(bit);
         self
@@ -263,7 +267,7 @@ pub fn format_user_friendly_address(
     URL_SAFE.encode(payload)
 }
 
-fn crc16_xmodem(data: &[u8]) -> u16 {
+pub(crate) fn crc16_xmodem(data: &[u8]) -> u16 {
     let mut crc: u16 = 0;
     for &byte in data {
         crc ^= (byte as u16) << 8;

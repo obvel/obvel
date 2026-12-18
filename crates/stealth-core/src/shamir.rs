@@ -20,7 +20,7 @@ const SHAMIR_CHECKSUM_DOMAIN: &[u8] = b"OBVEL-SHAMIR-V1";
 
 /// Constant-time (branchless) GF(2^8) multiplication modulo x^8 + x^4 + x^3 + x + 1 (0x11b).
 #[inline]
-fn gf_mul(mut a: u8, mut b: u8) -> u8 {
+pub(crate) fn gf_mul(mut a: u8, mut b: u8) -> u8 {
     let mut p: u8 = 0;
     for _ in 0..8 {
         let bit_mask = 0u8.wrapping_sub(b & 1);
@@ -33,7 +33,7 @@ fn gf_mul(mut a: u8, mut b: u8) -> u8 {
 }
 
 /// Constant-time GF(2^8) multiplicative inverse via fixed addition chain for a^254.
-fn gf_inv(a: u8) -> u8 {
+pub(crate) fn gf_inv(a: u8) -> u8 {
     debug_assert!(a != 0, "division by zero in GF(256)");
     let mut result: u8 = 1;
     let mut base = a;
@@ -48,7 +48,7 @@ fn gf_inv(a: u8) -> u8 {
 }
 
 /// Evaluates polynomial `coeffs[0] + coeffs[1]*x + ...` at `x` in GF(256).
-fn eval_poly(coeffs: &[u8], x: u8) -> u8 {
+pub(crate) fn eval_poly(coeffs: &[u8], x: u8) -> u8 {
     let mut acc: u8 = 0;
     for &c in coeffs.iter().rev() {
         acc = gf_mul(acc, x) ^ c;
@@ -65,7 +65,7 @@ fn checksum4(data: &[u8]) -> [u8; 4] {
 }
 
 /// Evaluates the Lagrange interpolating polynomial through `points` at arbitrary `x_eval` in GF(256).
-fn lagrange_eval(points: &[(u8, u8)], x_eval: u8) -> u8 {
+pub(crate) fn lagrange_eval(points: &[(u8, u8)], x_eval: u8) -> u8 {
     let mut out: u8 = 0;
     for i in 0..points.len() {
         let (xi, yi) = points[i];

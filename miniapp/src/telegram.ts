@@ -113,41 +113,69 @@ export function haptic(kind: 'light' | 'medium' | 'selection' | 'success' | 'war
   }
 }
 
-export async function secureGet(key: string): Promise<string | null> {
+export type SecureReadResult =
+  | { status: 'found'; value: string }
+  | { status: 'not_found' }
+  | { status: 'error'; reason: string };
+
+/**
+ * Reads a secret from hardware-backed Telegram SecureStorage.
+ * CRITICAL SECURITY INVARIANT:
+ *   Never collapses a SecureStorage timeout or error into `not_found` — callers MUST NOT
+ *   generate/overwrite keys on `{ status: 'error' }` to prevent silent permanent key loss.
+ */
+export async function secureGet(key: string): Promise<SecureReadResult> {
   if (canUseNativeSecureStorage()) {
     const ss = window.Telegram!.WebApp!.SecureStorage!;
     return new Promise((resolve) => {
-      const timer = setTimeout(() => resolve(ephemeralMemoryVault.get(key) ?? null), 600);
+      const timer = setTimeout(
+        () =>
+          resolve({
+            status: 'error',
+            reason: 'Device Keychain timed out — tap Retry to unlock without overwriting keys.',
+          }),
+        4000
+      );
       try {
         ss.getItem(key, (err, val) => {
           clearTimeout(timer);
-          if (!err && val) {
-            // Purge any legacy plaintext mirror from localStorage
+          if (err) {
+            resolve({ status: 'error', reason: `Device Keychain error: ${String(err)}` });
+            return;
+          }
+          if (val && val.length > 0) {
             try {
               localStorage.removeItem(key);
             } catch {
               // ignore
             }
-            resolve(val);
+            resolve({ status: 'found', value: val });
           } else {
-            resolve(ephemeralMemoryVault.get(key) ?? null);
+            resolve({ status: 'not_found' });
           }
         });
-      } catch {
+      } catch (e) {
         clearTimeout(timer);
-        resolve(ephemeralMemoryVault.get(key) ?? null);
+        resolve({
+          status: 'error',
+          reason: `Device Keychain exception: ${e instanceof Error ? e.message : String(e)}`,
+        });
       }
     });
   }
   if (IS_DEV) {
     try {
-      return localStorage.getItem(key) ?? ephemeralMemoryVault.get(key) ?? null;
-    } catch {
-      return ephemeralMemoryVault.get(key) ?? null;
+      const val = localStorage.getItem(key) ?? ephemeralMemoryVault.get(key) ?? null;
+      return val ? { status: 'found', value: val } : { status: 'not_found' };
+    } catch (e) {
+      return {
+        status: 'error',
+        reason: `Dev storage error: ${e instanceof Error ? e.message : String(e)}`,
+      };
     }
   }
-  // Production non-Telegram browser: never persist plaintext secret keys to localStorage
-  return ephemeralMemoryVault.get(key) ?? null;
+  const mem = ephemeralMemoryVault.get(key);
+  return mem ? { status: 'found', value: mem } : { status: 'not_found' };
 }
 
 export async function secureSet(key: string, value: string): Promise<void> {
