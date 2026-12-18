@@ -15,7 +15,7 @@ use crate::{
 };
 
 pub const RECEIPT_PREFIX: &str = "obvel-rcpt:";
-const RECEIPT_DOMAIN: &[u8] = b"TON-STEALTH-V1-RECEIPT";
+const RECEIPT_DOMAIN_V2: &[u8] = b"TON-STEALTH-V2-RECEIPT";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaymentReceipt {
@@ -29,7 +29,15 @@ pub struct PaymentReceipt {
     pub signature_hex: String,
 }
 
+#[inline]
+fn update_length_prefixed(h: &mut Sha256, bytes: &[u8]) {
+    h.update((bytes.len() as u32).to_be_bytes());
+    h.update(bytes);
+}
+
+/// Unambiguous length-prefixed receipt signing digest (prevents cross-field delimiter collisions).
 fn receipt_signing_digest(
+    version: u8,
     network: &str,
     address: &str,
     stealth_pubkey: &[u8; 32],
@@ -38,17 +46,13 @@ fn receipt_signing_digest(
     issued_at: u64,
 ) -> [u8; 32] {
     let mut h = Sha256::new();
-    h.update(RECEIPT_DOMAIN);
-    h.update(network.as_bytes());
-    h.update(b"|");
-    h.update(address.as_bytes());
-    h.update(b"|");
+    h.update(RECEIPT_DOMAIN_V2);
+    h.update([version]);
+    update_length_prefixed(&mut h, network.as_bytes());
+    update_length_prefixed(&mut h, address.as_bytes());
     h.update(stealth_pubkey);
-    h.update(b"|");
-    h.update(amount.as_bytes());
-    h.update(b"|");
-    h.update(note.as_bytes());
-    h.update(b"|");
+    update_length_prefixed(&mut h, amount.as_bytes());
+    update_length_prefixed(&mut h, note.as_bytes());
     h.update(issued_at.to_be_bytes());
     h.finalize().into()
 }
@@ -69,7 +73,9 @@ pub fn create_payment_receipt(
         Network::Testnet => "testnet",
     };
 
+    let version = 2u8;
     let digest = receipt_signing_digest(
+        version,
         net_str,
         &ton_addr.non_bounceable,
         &pk,
@@ -80,7 +86,7 @@ pub fn create_payment_receipt(
     let sig = sign_message_hash(signing_key, &digest);
 
     let receipt = PaymentReceipt {
-        version: 1,
+        version,
         network: net_str.to_string(),
         address: ton_addr.non_bounceable,
         stealth_pubkey_hex: hex::encode(pk),
@@ -97,7 +103,7 @@ pub fn create_payment_receipt(
 /// Verifies an `obvel-rcpt:...` receipt offline:
 /// 1. Decodes payload,
 /// 2. Re-derives the exact TON Wallet W5 address from `stealth_pubkey` and asserts it matches `address`,
-/// 3. Strictly verifies the Ed25519 signature over the canonical receipt digest.
+/// 3. Strictly verifies the Ed25519 signature over the canonical length-prefixed receipt digest.
 pub fn verify_payment_receipt(encoded: &str) -> Result<PaymentReceipt, StealthError> {
     let body = encoded
         .trim()
@@ -109,7 +115,7 @@ pub fn verify_payment_receipt(encoded: &str) -> Result<PaymentReceipt, StealthEr
     let receipt: PaymentReceipt =
         serde_json::from_slice(&raw).map_err(|_| StealthError::InvalidReceipt)?;
 
-    if receipt.version != 1 {
+    if receipt.version != 2 {
         return Err(StealthError::InvalidReceipt);
     }
 
@@ -132,6 +138,7 @@ pub fn verify_payment_receipt(encoded: &str) -> Result<PaymentReceipt, StealthEr
     }
 
     let digest = receipt_signing_digest(
+        receipt.version,
         &receipt.network,
         &receipt.address,
         &pk,

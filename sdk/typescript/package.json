@@ -1,0 +1,12 @@
+{
+  "name": "@obvel/sdk",
+  "version": "0.1.0",
+  "description": "Zero-TVL Ed25519 Stealth Address SDK for TON Wallet V5R1 (WASM + TypeScript)",
+  "type": "module",
+  "main": "./src/index.mjs",
+  "types": "./src/index.d.ts",
+  "license": "MIT",
+  "scripts": {
+    "example": "node ./examples/wallet-integration.mjs"
+  }
+}

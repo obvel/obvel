@@ -1,0 +1,48 @@
+{
+  "timestamp": "2026-12-18T15:36:01.426Z",
+  "derivedAddresses": {
+    "testnet": {
+      "raw": "0:0abc413f2150f15325c1ea0fafb1a9e6837e0573c636f747b096524df1ef8714",
+      "nonBounceable": "0QAKvEE_IVDxUyXB6g-vsanmg34Fc8Y290ewllJN8e-HFOP1",
+      "stealthPubkeyHex": "4dcd7cb2b40ebefa6dd07da52bd151fb356c40ac2bafa8d11c651c9c3ed982d3"
+    },
+    "mainnet": {
+      "raw": "0:17209fe4a8b0fd1dc24c1c33bd4addb5712cf6102bcccce9ca7cc860de6b3446",
+      "nonBounceable": "UQAXIJ_kqLD9HcJMHDO9St21cSz2ECvMzOnKfMhg3ms0Ro78",
+      "stealthPubkeyHex": "4dcd7cb2b40ebefa6dd07da52bd151fb356c40ac2bafa8d11c651c9c3ed982d3"
+    }
+  },
+  "probes": {
+    "testnetAccountLookup": {
+      "tonapiStatus": 200,
+      "tonapiAddressRaw": "0:0abc413f2150f15325c1ea0fafb1a9e6837e0573c636f747b096524df1ef8714",
+      "tonapiAccountStatus": "nonexist",
+      "toncenterStatus": 200,
+      "toncenterOk": true,
+      "toncenterState": "uninitialized"
+    },
+    "gaslessConfig": {
+      "testnetRelay": "0:7ae5056c3fd9406f9bbbe7c7089cd4c40801d9075486cbedb7ce12df119eacf1",
+      "testnetJettonCount": 13,
+      "testnetHasTestnetUsdt": false,
+      "testnetHasMainnetUsdt": true,
+      "mainnetRelay": "0:7ae5056c3fd9406f9bbbe7c7089cd4c40801d9075486cbedb7ce12df119eacf1",
+      "mainnetJettonCount": 13,
+      "mainnetHasMainnetUsdt": true
+    },
+    "gaslessEstimate": {
+      "mainnetUndeployed": {
+        "status": 400,
+        "body": "{\"error\":\"failed to resolve jetton master failed to resolve jetton master for jetton wallet 0:17209fe4a8b0fd1dc24c1c33bd4addb5712cf6102bcccce9ca7cc860de6b3446\",\"error_code\":40007}"
+      },
+      "testnetUsdtUndeployed": {
+        "status": 500,
+        "body": "{\"error\":\"rpc error: code = Unavailable desc = connection error: desc = \\\"transport: Error while dialing: dial tcp: address 127.0.0.1: missing port in address\\\"\"}"
+      }
+    },
+    "testnetEmulate": {
+      "status": 406,
+      "body": "{\"error\":\"emulator: iteration 0: emulator: Emulate transaction failed: [Error : -701 : cannot run message on account inbound external message rejected by account 0ABC413F2150F15325C1EA0FAFB1A9E6837E0573C636F747B096524DF1EF8714 before smart-contract execution]\"}"
+    }
+  }
+}

@@ -1,0 +1,91 @@
+{
+  "label": "baseline",
+  "timestamp": "2026-12-18T15:28:08.590Z",
+  "environment": {
+    "node": "v24.21.0",
+    "platform": "darwin",
+    "arch": "arm64",
+    "cpu": "Apple M5"
+  },
+  "binary": {
+    "rawBytes": 189687,
+    "gzipBytes": 83781,
+    "coldStartMs": 1.89
+  },
+  "microResults": [
+    {
+      "name": "generate_keypair",
+      "iters": 200,
+      "totalMs": 54.26,
+      "usPerOp": 271.3,
+      "opsPerSec": 3686
+    },
+    {
+      "name": "create_stealth_payment",
+      "iters": 500,
+      "totalMs": 270.63,
+      "usPerOp": 541.3,
+      "opsPerSec": 1848
+    },
+    {
+      "name": "sign_stealth_ton_hash",
+      "iters": 500,
+      "totalMs": 98.75,
+      "usPerOp": 197.5,
+      "opsPerSec": 5063
+    },
+    {
+      "name": "verify_ton_signature",
+      "iters": 500,
+      "totalMs": 39.33,
+      "usPerOp": 78.7,
+      "opsPerSec": 12711
+    },
+    {
+      "name": "check_scam_bloom",
+      "iters": 2000,
+      "totalMs": 2.08,
+      "usPerOp": 1,
+      "opsPerSec": 962252
+    }
+  ],
+  "viewTagComparison": {
+    "jsonBatch": {
+      "withViewTagMs": 134.4,
+      "withoutViewTagMs": 334.07,
+      "realSpeedup": 2.49
+    }
+  },
+  "scanResults": [
+    {
+      "count": 1000,
+      "api": "json_batch",
+      "latencyMs": 149.06,
+      "annPerSec": 6709,
+      "peakRssMB": 32.7,
+      "jsonBandwidthMB": 0.19,
+      "compactBandwidthMB": 0.06,
+      "foundTotal": 1
+    },
+    {
+      "count": 10000,
+      "api": "json_batch",
+      "latencyMs": 1326.32,
+      "annPerSec": 7540,
+      "peakRssMB": 34.2,
+      "jsonBandwidthMB": 1.91,
+      "compactBandwidthMB": 0.62,
+      "foundTotal": 1
+    },
+    {
+      "count": 100000,
+      "api": "json_batch",
+      "latencyMs": 13326.49,
+      "annPerSec": 7504,
+      "peakRssMB": 34.2,
+      "jsonBandwidthMB": 19.13,
+      "compactBandwidthMB": 6.2,
+      "foundTotal": 10
+    }
+  ]
+}

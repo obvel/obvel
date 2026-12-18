@@ -75,6 +75,7 @@ impl BitBuilder {
     }
 
     pub fn store_uint(&mut self, value: u64, bit_len: usize) -> &mut Self {
+        assert!(bit_len <= 64, "store_uint bit_len must be <= 64");
         for i in (0..bit_len).rev() {
             self.bits.push(((value >> i) & 1) == 1);
         }
@@ -196,6 +197,46 @@ pub fn derive_w5_address_with_code(
 
 pub fn derive_w5_address(public_key: &[u8; 32], network: Network) -> TonAddress {
     derive_w5_address_with_code(public_key, network, W5_CODE_DEPTH, W5_CODE_HASH_BYTES)
+}
+
+/// Derives a `WalletContractV5R1` address with explicit `workchain`, `wallet_id`, and `is_testnet`
+/// flag for SDK consumers using custom subwallet IDs.
+pub fn derive_w5_address_with_wallet_id(
+    public_key: &[u8; 32],
+    workchain: i8,
+    wallet_id: u32,
+    is_testnet: bool,
+) -> TonAddress {
+    let mut data_cell = BitBuilder::new();
+    data_cell
+        .store_bit(true)
+        .store_uint(0, 32)
+        .store_uint(wallet_id as u64, 32)
+        .store_bytes(public_key)
+        .store_bit(false);
+    let (data_depth, data_hash) = data_cell.hash_with_refs(&[]);
+
+    let mut state_init = BitBuilder::new();
+    state_init
+        .store_bit(false)
+        .store_bit(false)
+        .store_bit(true)
+        .store_bit(true)
+        .store_bit(false);
+    let (_, addr_hash) =
+        state_init.hash_with_refs(&[(W5_CODE_DEPTH, W5_CODE_HASH_BYTES), (data_depth, data_hash)]);
+
+    let raw = format!("{}:{}", workchain, hex::encode(addr_hash));
+    let non_bounceable = format_user_friendly_address(workchain, &addr_hash, false, is_testnet);
+    let bounceable = format_user_friendly_address(workchain, &addr_hash, true, is_testnet);
+
+    TonAddress {
+        workchain,
+        hash: addr_hash,
+        raw,
+        non_bounceable,
+        bounceable,
+    }
 }
 
 /// Formats a standard TON user-friendly base64url address with CRC16-CCITT (XMODEM).

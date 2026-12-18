@@ -1,0 +1,52 @@
+{
+  "timestamp": "2026-12-18T15:41:29.965Z",
+  "parameters": {
+    "recipients": 100,
+    "paymentsPerRecipient": 20,
+    "totalPayments": 2000
+  },
+  "uniformityChecks": {
+    "uniqueAddresses": 2000,
+    "uniquePubkeys": 2000,
+    "addressCollisionRate": 0,
+    "viewTagChiSquared": 246.66,
+    "viewTagUniformityPass": true
+  },
+  "observers": {
+    "O1_passive_onchain_no_consolidation": {
+      "anonymitySet": 100,
+      "shannonEntropyBits": 6.64,
+      "randomGuessPairLinkRate": 0.0095,
+      "verdict": "STRONG recipient unlinkability against passive chain observers"
+    },
+    "O2_onchain_consolidation": {
+      "linkRateAt50PctConsolidation": 0.496,
+      "linkRateAt100PctConsolidation": 1,
+      "verdict": "BROKEN if user consolidates multiple stealth wallets to one static address"
+    },
+    "O3_timing_and_amount_correlation": {
+      "immediateExactSpend_60s": {
+        "uniqueLinkRate": 0.8755,
+        "avgCandidateSet": 1.15
+      },
+      "delayedExactSpend_24h": {
+        "uniqueLinkRate": 0.4875,
+        "avgCandidateSet": 72
+      },
+      "delayedSplitSpend_24h": {
+        "uniqueLinkRate": 0,
+        "avgCandidateSet": 0.21
+      },
+      "verdict": "VULNERABLE on immediate unique-amount pass-through; mitigated by round amounts, delay, or splitting"
+    },
+    "O4_rpc_polling_observer": {
+      "directAccountPollingClusterRate": 1,
+      "compactStreamLocalScanClusterRate": 0,
+      "verdict": "CRITICAL metadata leak in naive Mini App polling; requires batched/proxied or full-stream sync"
+    },
+    "O5_gasless_relayer_observer": {
+      "sameIpSessionLinkRate": 1,
+      "verdict": "Relayer sees wallet_public_key, destination, and IP; does NOT see master meta-address or link unrelated sessions"
+    }
+  }
+}

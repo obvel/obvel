@@ -1,0 +1,142 @@
+{
+  "label": "optimized",
+  "timestamp": "2026-12-18T15:34:27.751Z",
+  "environment": {
+    "node": "v24.21.0",
+    "platform": "darwin",
+    "arch": "arm64",
+    "cpu": "Apple M5"
+  },
+  "binary": {
+    "rawBytes": 206836,
+    "gzipBytes": 90454,
+    "coldStartMs": 2.64
+  },
+  "microResults": [
+    {
+      "name": "generate_keypair",
+      "iters": 200,
+      "totalMs": 56.22,
+      "usPerOp": 281.1,
+      "opsPerSec": 3557
+    },
+    {
+      "name": "create_stealth_payment",
+      "iters": 500,
+      "totalMs": 270.91,
+      "usPerOp": 541.8,
+      "opsPerSec": 1846
+    },
+    {
+      "name": "sign_stealth_ton_hash",
+      "iters": 500,
+      "totalMs": 100.22,
+      "usPerOp": 200.4,
+      "opsPerSec": 4989
+    },
+    {
+      "name": "verify_ton_signature",
+      "iters": 500,
+      "totalMs": 71.28,
+      "usPerOp": 142.6,
+      "opsPerSec": 7015
+    },
+    {
+      "name": "check_scam_bloom",
+      "iters": 2000,
+      "totalMs": 2.3,
+      "usPerOp": 1.1,
+      "opsPerSec": 869723
+    }
+  ],
+  "viewTagComparison": {
+    "jsonBatch": {
+      "withViewTagMs": 73.26,
+      "withoutViewTagMs": 273.03,
+      "realSpeedup": 3.73
+    },
+    "compactBinary": {
+      "withViewTagMs": 71.08,
+      "withoutViewTagMs": 271.89,
+      "realSpeedup": 3.82
+    }
+  },
+  "scanResults": [
+    {
+      "count": 1000,
+      "api": "json_batch",
+      "latencyMs": 72.37,
+      "annPerSec": 13818,
+      "peakRssMB": 34.5,
+      "jsonBandwidthMB": 0.19,
+      "compactBandwidthMB": 0.06,
+      "foundTotal": 1
+    },
+    {
+      "count": 10000,
+      "api": "json_batch",
+      "latencyMs": 708.19,
+      "annPerSec": 14120,
+      "peakRssMB": 36.4,
+      "jsonBandwidthMB": 1.91,
+      "compactBandwidthMB": 0.62,
+      "foundTotal": 1
+    },
+    {
+      "count": 100000,
+      "api": "json_batch",
+      "latencyMs": 7070.12,
+      "annPerSec": 14144,
+      "peakRssMB": 36.4,
+      "jsonBandwidthMB": 19.13,
+      "compactBandwidthMB": 6.2,
+      "foundTotal": 10
+    },
+    {
+      "count": 1000000,
+      "api": "json_batch",
+      "latencyMs": 70640.85,
+      "annPerSec": 14156,
+      "peakRssMB": 34.7,
+      "jsonBandwidthMB": 191.28,
+      "compactBandwidthMB": 61.99,
+      "foundTotal": 100
+    },
+    {
+      "count": 1000,
+      "api": "compact_binary",
+      "latencyMs": 70.82,
+      "annPerSec": 14121,
+      "peakRssMB": 34.7,
+      "compactBandwidthMB": 0.06,
+      "foundTotal": 1
+    },
+    {
+      "count": 10000,
+      "api": "compact_binary",
+      "latencyMs": 694.51,
+      "annPerSec": 14399,
+      "peakRssMB": 34.7,
+      "compactBandwidthMB": 0.62,
+      "foundTotal": 1
+    },
+    {
+      "count": 100000,
+      "api": "compact_binary",
+      "latencyMs": 6947.08,
+      "annPerSec": 14395,
+      "peakRssMB": 34.7,
+      "compactBandwidthMB": 6.2,
+      "foundTotal": 10
+    },
+    {
+      "count": 1000000,
+      "api": "compact_binary",
+      "latencyMs": 69592.79,
+      "annPerSec": 14369,
+      "peakRssMB": 34.7,
+      "compactBandwidthMB": 61.99,
+      "foundTotal": 100
+    }
+  ]
+}

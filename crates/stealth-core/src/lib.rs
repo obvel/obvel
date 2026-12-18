@@ -8,6 +8,8 @@
 //! - Compact client-side Bloom filter for zero-cost local scam/OFAC screening
 
 pub mod bloom;
+#[cfg(kani)]
+mod kani_proofs;
 pub mod keys;
 pub mod receipt;
 pub mod shamir;
@@ -32,6 +34,8 @@ pub enum StealthError {
     InvalidPointOrder,
     #[error("derived stealth scalar or public key is degenerate (zero/identity)")]
     DegenerateKey,
+    #[error("scalar is not canonically reduced modulo Ed25519 group order L")]
+    NonCanonicalScalar,
     #[error("invalid stealth meta-address encoding")]
     InvalidMetaAddress,
     #[error("signature verification failed")]
@@ -52,10 +56,10 @@ pub use receipt::{create_payment_receipt, verify_payment_receipt, PaymentReceipt
 pub use shamir::{combine_shares, split_secret};
 pub use stealth::{
     derive_stealth_payment_deterministic, generate_stealth_payment, scan_announcement,
-    sign_message_hash, verify_signature_strict, Announcement, ScannedPayment, StealthPayment,
-    StealthSigningKey,
+    sign_message_hash, verify_signature_strict, Announcement, CompactScanMatch, PreparedScanner,
+    ScannedPayment, StealthPayment, StealthSigningKey, COMPACT_ANNOUNCEMENT_LEN,
 };
 pub use ton_w5::{
-    derive_w5_address, format_user_friendly_address, Network, TonAddress, W5_CODE_HASH_HEX,
-    W5_MAINNET_WALLET_ID, W5_TESTNET_WALLET_ID,
+    derive_w5_address, derive_w5_address_with_wallet_id, format_user_friendly_address, Network,
+    TonAddress, W5_CODE_HASH_HEX, W5_MAINNET_WALLET_ID, W5_TESTNET_WALLET_ID,
 };

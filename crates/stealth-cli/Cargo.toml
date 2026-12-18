@@ -7,5 +7,6 @@ description = "Standalone offline recovery and verification CLI for TON Stealth 
 
 [dependencies]
 stealth-core = { path = "../stealth-core" }
+curve25519-dalek.workspace = true
 hex.workspace = true
 serde_json.workspace = true

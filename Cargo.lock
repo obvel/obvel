@@ -632,6 +632,7 @@ dependencies = [
 name = "stealth-cli"
 version = "0.1.0"
 dependencies = [
+ "curve25519-dalek",
  "hex",
  "serde_json",
  "stealth-core",
@@ -667,6 +668,7 @@ dependencies = [
  "serde_json",
  "stealth-core",
  "wasm-bindgen",
+ "zeroize",
 ]
 
 [[package]]

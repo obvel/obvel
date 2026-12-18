@@ -23,7 +23,7 @@ jobs:
       - name: Install wasm-pack
         run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
 
-      - name: Rust clippy & tests (unit + proptest)
+      - name: Rust clippy & tests (unit + proptest + exhaustive GF256/W5 invariants)
         run: |
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
@@ -39,6 +39,14 @@ jobs:
           npm ci || npm install
           node verify.mjs
           node tvm-sandbox.mjs
+
+      - name: 3-way Differential Test Vectors (Pure Python <-> Rust/WASM <-> @ton/ton)
+        run: python3 test-vectors/generate_and_verify.py
+
+      - name: Verify @obvel/sdk integration & privacy evaluation harness
+        run: |
+          node sdk/typescript/examples/wallet-integration.mjs
+          node eval/privacy-eval.mjs
 
       - name: Build Mini App (strict TypeScript + Vite)
         working-directory: miniapp

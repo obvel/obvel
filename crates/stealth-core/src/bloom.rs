@@ -74,7 +74,12 @@ impl ScamBloomFilter {
         }
         let num_hashes = data[5];
         let num_bits = u32::from_be_bytes(data[6..10].try_into().unwrap()) as usize;
-        if num_hashes == 0 || num_bits == 0 || !num_bits.is_multiple_of(8) {
+        if num_hashes == 0
+            || num_hashes > 32
+            || num_bits == 0
+            || num_bits > 64_000_000
+            || !num_bits.is_multiple_of(8)
+        {
             return Err(StealthError::InvalidBloomFilter);
         }
         let expected_len = 10 + (num_bits / 8);

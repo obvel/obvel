@@ -1,5 +1,10 @@
 // Telegram Mini Apps 2.0 native adapter following tg-miniapp-ui guidelines.
-// Safely detects real Telegram host vs regular browser so SecureStorage NEVER hangs outside Telegram.
+// Security invariant (P0-3 fix):
+//   - Inside Telegram (>= 9.0 with SecureStorage): secrets are stored EXCLUSIVELY in
+//     hardware-backed Telegram SecureStorage. Any legacy plaintext localStorage copy is purged.
+//   - Outside Telegram in production builds: secrets remain strictly ephemeral in-memory
+//     (never written to plaintext localStorage).
+//   - Plaintext localStorage fallback is restricted strictly to local development (`import.meta.env.DEV`).
 
 interface TgSecureStorage {
   setItem(key: string, value: string, cb?: (err: string | null, ok?: boolean) => void): void;
@@ -36,9 +41,17 @@ declare global {
   }
 }
 
+const ephemeralMemoryVault = new Map<string, string>();
+const IS_DEV = Boolean(import.meta.env?.DEV);
+
 export function isInsideTelegram(): boolean {
   const wa = window.Telegram?.WebApp;
   return Boolean(wa && typeof wa.initData === 'string' && wa.initData.length > 0);
+}
+
+export function canUseNativeSecureStorage(): boolean {
+  const wa = window.Telegram?.WebApp;
+  return Boolean(isInsideTelegram() && wa?.isVersionAtLeast?.('9.0') && wa?.SecureStorage);
 }
 
 export function initTelegramEnv(): {
@@ -55,7 +68,6 @@ export function initTelegramEnv(): {
     try {
       wa.ready();
       wa.expand();
-      // Per tg-miniapp-ui: prefer keyword 'bg_color' over hex to avoid broken iOS glass buttons
       wa.setHeaderColor?.('bg_color');
       wa.setBackgroundColor?.('bg_color');
     } catch {
@@ -69,12 +81,16 @@ export function initTelegramEnv(): {
     document.documentElement.dataset.reducedMotion = 'true';
   }
 
-  const hasNativeSecureStorage =
-    inTelegram && Boolean(wa?.isVersionAtLeast?.('9.0')) && Boolean(wa?.SecureStorage);
+  const hasNativeSecureStorage = canUseNativeSecureStorage();
+  const storageMode = hasNativeSecureStorage
+    ? 'Device Keychain (Telegram SecureStorage)'
+    : IS_DEV
+      ? 'Dev browser vault (localStorage)'
+      : 'Ephemeral session (export 2-of-3 backup)';
 
   return {
     inTelegram,
-    storageMode: hasNativeSecureStorage ? 'Device Keychain (Telegram)' : 'Browser local vault',
+    storageMode,
     colorScheme,
     isLowEndAndroid,
   };
@@ -97,40 +113,55 @@ export function haptic(kind: 'light' | 'medium' | 'selection' | 'success' | 'war
   }
 }
 
-function canUseNativeSecureStorage(): boolean {
-  const wa = window.Telegram?.WebApp;
-  return Boolean(isInsideTelegram() && wa?.isVersionAtLeast?.('9.0') && wa?.SecureStorage);
-}
-
 export async function secureGet(key: string): Promise<string | null> {
   if (canUseNativeSecureStorage()) {
     const ss = window.Telegram!.WebApp!.SecureStorage!;
     return new Promise((resolve) => {
-      const timer = setTimeout(() => resolve(localStorage.getItem(key)), 400);
+      const timer = setTimeout(() => resolve(ephemeralMemoryVault.get(key) ?? null), 600);
       try {
         ss.getItem(key, (err, val) => {
           clearTimeout(timer);
-          if (err || !val) {
-            resolve(localStorage.getItem(key));
-          } else {
+          if (!err && val) {
+            // Purge any legacy plaintext mirror from localStorage
+            try {
+              localStorage.removeItem(key);
+            } catch {
+              // ignore
+            }
             resolve(val);
+          } else {
+            resolve(ephemeralMemoryVault.get(key) ?? null);
           }
         });
       } catch {
         clearTimeout(timer);
-        resolve(localStorage.getItem(key));
+        resolve(ephemeralMemoryVault.get(key) ?? null);
       }
     });
   }
-  return localStorage.getItem(key);
+  if (IS_DEV) {
+    try {
+      return localStorage.getItem(key) ?? ephemeralMemoryVault.get(key) ?? null;
+    } catch {
+      return ephemeralMemoryVault.get(key) ?? null;
+    }
+  }
+  // Production non-Telegram browser: never persist plaintext secret keys to localStorage
+  return ephemeralMemoryVault.get(key) ?? null;
 }
 
 export async function secureSet(key: string, value: string): Promise<void> {
-  localStorage.setItem(key, value);
+  ephemeralMemoryVault.set(key, value);
   if (canUseNativeSecureStorage()) {
+    // Never mirror secrets to localStorage when hardware SecureStorage is active
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // ignore
+    }
     const ss = window.Telegram!.WebApp!.SecureStorage!;
     await new Promise<void>((resolve) => {
-      const timer = setTimeout(() => resolve(), 400);
+      const timer = setTimeout(() => resolve(), 600);
       try {
         ss.setItem(key, value, () => {
           clearTimeout(timer);
@@ -141,6 +172,14 @@ export async function secureSet(key: string, value: string): Promise<void> {
         resolve();
       }
     });
+    return;
+  }
+  if (IS_DEV) {
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+      // ignore storage quota errors in dev
+    }
   }
 }
 

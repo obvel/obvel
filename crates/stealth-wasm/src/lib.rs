@@ -1,10 +1,13 @@
+use curve25519_dalek::scalar::Scalar;
 use serde::{Deserialize, Serialize};
 use stealth_core::{
-    combine_shares, create_payment_receipt, generate_stealth_payment, scan_announcement,
-    sign_message_hash, split_secret, verify_payment_receipt, verify_signature_strict, Announcement,
-    Network, ScamBloomFilter, StealthKeyPair, StealthMetaAddress, StealthSigningKey,
+    combine_shares, create_payment_receipt, derive_stealth_payment_deterministic,
+    generate_stealth_payment, sign_message_hash, split_secret, verify_payment_receipt,
+    verify_signature_strict, Announcement, Network, PreparedScanner, ScamBloomFilter,
+    StealthKeyPair, StealthMetaAddress, StealthSigningKey,
 };
 use wasm_bindgen::prelude::*;
+use zeroize::Zeroize;
 
 #[derive(Serialize)]
 struct WasmKeyBundle {
@@ -40,6 +43,13 @@ struct WasmScanMatch {
     bounceable: String,
 }
 
+#[derive(Serialize)]
+struct WasmRecoveredKeys {
+    meta_address: String,
+    spend_scalar_hex: String,
+    view_scalar_hex: String,
+}
+
 fn parse_network(is_testnet: bool) -> Network {
     if is_testnet {
         Network::Testnet
@@ -49,36 +59,154 @@ fn parse_network(is_testnet: bool) -> Network {
 }
 
 fn decode_32(hex_str: &str) -> Result<[u8; 32], JsValue> {
-    let bytes = hex::decode(hex_str).map_err(|e| JsValue::from_str(&format!("hex error: {e}")))?;
-    bytes
-        .try_into()
-        .map_err(|_| JsValue::from_str("expected exactly 32 bytes"))
+    let mut bytes =
+        hex::decode(hex_str).map_err(|e| JsValue::from_str(&format!("hex error: {e}")))?;
+    if bytes.len() != 32 {
+        bytes.zeroize();
+        return Err(JsValue::from_str("expected exactly 32 bytes"));
+    }
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&bytes);
+    bytes.zeroize();
+    Ok(out)
+}
+
+fn decode_canonical_scalar(hex_str: &str) -> Result<Scalar, JsValue> {
+    let mut bytes = decode_32(hex_str)?;
+    let opt = Scalar::from_canonical_bytes(bytes);
+    bytes.zeroize();
+    if bool::from(opt.is_none()) {
+        return Err(JsValue::from_str("non-canonical scalar (>= L)"));
+    }
+    let s = opt.unwrap();
+    if s == Scalar::ZERO {
+        return Err(JsValue::from_str("zero scalar rejected"));
+    }
+    Ok(s)
+}
+
+/// Hardened WASM-resident key session.
+/// Keeps `spend_scalar` and `view_scalar` inside WASM linear memory (zeroized on `free()`)
+/// so scanning and signing do not allocate immutable JS secret strings on every call.
+#[wasm_bindgen]
+pub struct WasmStealthSession {
+    keypair: StealthKeyPair,
+    scanner: PreparedScanner,
+}
+
+#[wasm_bindgen]
+impl WasmStealthSession {
+    #[wasm_bindgen(constructor)]
+    pub fn generate() -> Result<WasmStealthSession, JsValue> {
+        let keypair = StealthKeyPair::generate().map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let scanner = PreparedScanner::new(keypair.meta_address(), keypair.view_scalar())
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        Ok(Self { keypair, scanner })
+    }
+
+    pub fn from_seed_bytes(seed: &[u8]) -> Result<WasmStealthSession, JsValue> {
+        if seed.len() != 32 {
+            return Err(JsValue::from_str("seed must be exactly 32 bytes"));
+        }
+        let mut arr = [0u8; 32];
+        arr.copy_from_slice(seed);
+        let kp_res = StealthKeyPair::from_master_seed(&arr);
+        arr.zeroize();
+        let keypair = kp_res.map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let scanner = PreparedScanner::new(keypair.meta_address(), keypair.view_scalar())
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        Ok(Self { keypair, scanner })
+    }
+
+    pub fn from_scalars(spend_bytes: &[u8], view_bytes: &[u8]) -> Result<WasmStealthSession, JsValue> {
+        if spend_bytes.len() != 32 || view_bytes.len() != 32 {
+            return Err(JsValue::from_str("scalars must be 32 bytes each"));
+        }
+        let mut s = [0u8; 32];
+        let mut v = [0u8; 32];
+        s.copy_from_slice(spend_bytes);
+        v.copy_from_slice(view_bytes);
+        let kp_res = StealthKeyPair::from_scalar_bytes(s, v);
+        s.zeroize();
+        v.zeroize();
+        let keypair = kp_res.map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let scanner = PreparedScanner::new(keypair.meta_address(), keypair.view_scalar())
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        Ok(Self { keypair, scanner })
+    }
+
+    pub fn meta_address(&self) -> String {
+        self.keypair.meta_address().encode()
+    }
+
+    /// Scans packed 65-byte records (`eph[32] || view_tag[1] || addr_hash[32]`) without exposing view key to JS.
+    pub fn scan_compact(&self, packed: &[u8], is_testnet: bool) -> Result<JsValue, JsValue> {
+        let found = self
+            .scanner
+            .scan_compact_batch(packed, parse_network(is_testnet))
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let out: Vec<WasmScanMatch> = found
+            .into_iter()
+            .map(|m| WasmScanMatch {
+                index: m.index,
+                stealth_pubkey_hex: hex::encode(m.payment.stealth_pubkey),
+                tweak_hex: hex::encode(m.payment.tweak_bytes),
+                raw_address: m.payment.address.raw,
+                non_bounceable: m.payment.address.non_bounceable,
+                bounceable: m.payment.address.bounceable,
+            })
+            .collect();
+        serde_wasm_bindgen::to_value(&out).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// Signs a 32-byte TON Cell hash using the WASM-resident spend key (returns 64 raw signature bytes).
+    pub fn sign_cell_hash(&self, tweak: &[u8], cell_hash: &[u8]) -> Result<Vec<u8>, JsValue> {
+        if tweak.len() != 32 || cell_hash.len() != 32 {
+            return Err(JsValue::from_str("tweak and cell_hash must be 32 bytes each"));
+        }
+        let mut t = [0u8; 32];
+        t.copy_from_slice(tweak);
+        let sk_res = StealthSigningKey::derive(self.keypair.spend_scalar(), &t);
+        t.zeroize();
+        let sk = sk_res.map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let sig = sign_message_hash(&sk, cell_hash);
+        Ok(sig.to_vec())
+    }
 }
 
 /// Generates a fresh Stealth Keypair using browser CSPRNG.
-/// Store `spend_scalar_hex` and `view_scalar_hex` ONLY in Telegram SecureStorage / Keychain.
+/// Store `spend_scalar_hex` and `view_scalar_hex` ONLY in hardware-backed SecureStorage.
 #[wasm_bindgen]
 pub fn generate_keypair() -> Result<JsValue, JsValue> {
     let kp = StealthKeyPair::generate().map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let mut spend = kp.export_spend_scalar_bytes();
+    let mut view = kp.export_view_scalar_bytes();
     let bundle = WasmKeyBundle {
         meta_address: kp.meta_address().encode(),
-        spend_scalar_hex: hex::encode(kp.export_spend_scalar_bytes()),
-        view_scalar_hex: hex::encode(kp.export_view_scalar_bytes()),
+        spend_scalar_hex: hex::encode(spend),
+        view_scalar_hex: hex::encode(view),
     };
+    spend.zeroize();
+    view.zeroize();
     serde_wasm_bindgen::to_value(&bundle).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
 /// Deterministically restores a Stealth Keypair from a 32-byte hex master seed.
 #[wasm_bindgen]
 pub fn keypair_from_seed(seed_hex: &str) -> Result<JsValue, JsValue> {
-    let seed = decode_32(seed_hex)?;
-    let kp = StealthKeyPair::from_master_seed(&seed)
-        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let mut seed = decode_32(seed_hex)?;
+    let kp_res = StealthKeyPair::from_master_seed(&seed);
+    seed.zeroize();
+    let kp = kp_res.map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let mut spend = kp.export_spend_scalar_bytes();
+    let mut view = kp.export_view_scalar_bytes();
     let bundle = WasmKeyBundle {
         meta_address: kp.meta_address().encode(),
-        spend_scalar_hex: hex::encode(kp.export_spend_scalar_bytes()),
-        view_scalar_hex: hex::encode(kp.export_view_scalar_bytes()),
+        spend_scalar_hex: hex::encode(spend),
+        view_scalar_hex: hex::encode(view),
     };
+    spend.zeroize();
+    view.zeroize();
     serde_wasm_bindgen::to_value(&bundle).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
@@ -101,7 +229,32 @@ pub fn create_stealth_payment(meta_address: &str, is_testnet: bool) -> Result<Js
     serde_wasm_bindgen::to_value(&out).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
-/// Recipient-side (watch-only safe): scans a batch of announcements in WASM using 1-byte view tags.
+/// Deterministic sender derivation for cross-language test vector verification.
+#[wasm_bindgen]
+pub fn create_stealth_payment_deterministic(
+    meta_address: &str,
+    ephemeral_scalar_hex: &str,
+    is_testnet: bool,
+) -> Result<JsValue, JsValue> {
+    let meta = StealthMetaAddress::decode(meta_address)
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let mut r = decode_canonical_scalar(ephemeral_scalar_hex)?;
+    let res = derive_stealth_payment_deterministic(&meta, r, parse_network(is_testnet));
+    r.zeroize();
+    let payment = res.map_err(|e| JsValue::from_str(&e.to_string()))?;
+
+    let out = WasmStealthInvoice {
+        ephemeral_pubkey_hex: hex::encode(payment.ephemeral_pubkey),
+        view_tag: payment.view_tag,
+        stealth_pubkey_hex: hex::encode(payment.stealth_pubkey),
+        raw_address: payment.address.raw,
+        non_bounceable: payment.address.non_bounceable,
+        bounceable: payment.address.bounceable,
+    };
+    serde_wasm_bindgen::to_value(&out).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// Recipient-side (watch-only safe): scans a batch of JSON announcements using PreparedScanner.
 #[wasm_bindgen]
 pub fn scan_announcements_batch(
     meta_address: &str,
@@ -111,8 +264,10 @@ pub fn scan_announcements_batch(
 ) -> Result<JsValue, JsValue> {
     let meta = StealthMetaAddress::decode(meta_address)
         .map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let view_bytes = decode_32(view_scalar_hex)?;
-    let view_scalar = curve25519_dalek::scalar::Scalar::from_bytes_mod_order(view_bytes);
+    let mut view_scalar = decode_canonical_scalar(view_scalar_hex)?;
+    let scanner_res = PreparedScanner::new(meta, view_scalar);
+    view_scalar.zeroize();
+    let scanner = scanner_res.map_err(|e| JsValue::from_str(&e.to_string()))?;
     let net = parse_network(is_testnet);
 
     let items: Vec<WasmAnnouncementInput> = serde_wasm_bindgen::from_value(announcements_js)
@@ -133,7 +288,7 @@ pub fn scan_announcements_batch(
             view_tag: item.view_tag,
             stealth_address_hash: hash,
         };
-        if let Ok(Some(found)) = scan_announcement(&meta, view_scalar, &ann, net) {
+        if let Ok(Some(found)) = scanner.scan_one(&ann, net) {
             matches.push(WasmScanMatch {
                 index,
                 stealth_pubkey_hex: hex::encode(found.stealth_pubkey),
@@ -148,6 +303,41 @@ pub fn scan_announcements_batch(
     serde_wasm_bindgen::to_value(&matches).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
+/// High-throughput compact binary batch scanner: accepts a contiguous `Uint8Array` of 65-byte records
+/// (`ephemeral_pubkey[32] || view_tag[1] || stealth_address_hash[32]`), eliminating JSON/hex marshaling.
+#[wasm_bindgen]
+pub fn scan_announcements_compact(
+    meta_address: &str,
+    view_scalar_hex: &str,
+    packed_bytes: &[u8],
+    is_testnet: bool,
+) -> Result<JsValue, JsValue> {
+    let meta = StealthMetaAddress::decode(meta_address)
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let mut view_scalar = decode_canonical_scalar(view_scalar_hex)?;
+    let scanner_res = PreparedScanner::new(meta, view_scalar);
+    view_scalar.zeroize();
+    let scanner = scanner_res.map_err(|e| JsValue::from_str(&e.to_string()))?;
+
+    let found = scanner
+        .scan_compact_batch(packed_bytes, parse_network(is_testnet))
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+
+    let out: Vec<WasmScanMatch> = found
+        .into_iter()
+        .map(|m| WasmScanMatch {
+            index: m.index,
+            stealth_pubkey_hex: hex::encode(m.payment.stealth_pubkey),
+            tweak_hex: hex::encode(m.payment.tweak_bytes),
+            raw_address: m.payment.address.raw,
+            non_bounceable: m.payment.address.non_bounceable,
+            bounceable: m.payment.address.bounceable,
+        })
+        .collect();
+
+    serde_wasm_bindgen::to_value(&out).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
 /// Signs a 32-byte TON Cell hash for WalletContractV5R1 (compatible with TVM `CHKSIGNU`).
 #[wasm_bindgen]
 pub fn sign_stealth_ton_hash(
@@ -155,13 +345,15 @@ pub fn sign_stealth_ton_hash(
     tweak_hex: &str,
     cell_hash_hex: &str,
 ) -> Result<String, JsValue> {
-    let spend_bytes = decode_32(spend_scalar_hex)?;
-    let tweak_bytes = decode_32(tweak_hex)?;
+    let mut spend_scalar = decode_canonical_scalar(spend_scalar_hex)?;
+    let mut tweak_bytes = decode_32(tweak_hex)?;
     let msg_hash = decode_32(cell_hash_hex)?;
 
-    let spend_scalar = curve25519_dalek::scalar::Scalar::from_bytes_mod_order(spend_bytes);
-    let sk = StealthSigningKey::derive(spend_scalar, &tweak_bytes)
-        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let sk_res = StealthSigningKey::derive(spend_scalar, &tweak_bytes);
+    spend_scalar.zeroize();
+    tweak_bytes.zeroize();
+
+    let sk = sk_res.map_err(|e| JsValue::from_str(&e.to_string()))?;
     let sig = sign_message_hash(&sk, &msg_hash);
     Ok(hex::encode(sig))
 }
@@ -183,7 +375,7 @@ pub fn verify_ton_signature(
     Ok(verify_signature_strict(&pk, &hash, &sig).is_ok())
 }
 
-/// Local Tier-1 Bloom filter check for zero-cost, zero-telemetry scam/OFAC screening.
+/// Local Tier-1 Bloom filter check for zero-cost, zero-telemetry scam screening.
 #[wasm_bindgen]
 pub fn check_scam_bloom(bloom_bytes: &[u8], address: &str) -> Result<bool, JsValue> {
     let bf = ScamBloomFilter::from_bytes(bloom_bytes)
@@ -191,7 +383,7 @@ pub fn check_scam_bloom(bloom_bytes: &[u8], address: &str) -> Result<bool, JsVal
     Ok(bf.might_contain(address))
 }
 
-/// Builds a compact binary Bloom filter from a list of flagged addresses (for client-side sync or demos).
+/// Builds a compact binary Bloom filter from a list of flagged addresses.
 #[wasm_bindgen]
 pub fn build_scam_bloom(addresses_js: JsValue, fp_rate: f64) -> Result<Vec<u8>, JsValue> {
     let items: Vec<String> = serde_wasm_bindgen::from_value(addresses_js)
@@ -209,20 +401,18 @@ pub fn split_recovery_shares(
     spend_scalar_hex: &str,
     view_scalar_hex: &str,
 ) -> Result<JsValue, JsValue> {
-    let spend = decode_32(spend_scalar_hex)?;
-    let view = decode_32(view_scalar_hex)?;
+    let mut spend = decode_32(spend_scalar_hex)?;
+    let mut view = decode_32(view_scalar_hex)?;
     let mut combined = [0u8; 64];
     combined[..32].copy_from_slice(&spend);
     combined[32..].copy_from_slice(&view);
-    let shares = split_secret(&combined, 2, 3).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    serde_wasm_bindgen::to_value(&shares).map_err(|e| JsValue::from_str(&e.to_string()))
-}
+    spend.zeroize();
+    view.zeroize();
 
-#[derive(Serialize)]
-struct WasmRecoveredKeys {
-    meta_address: String,
-    spend_scalar_hex: String,
-    view_scalar_hex: String,
+    let shares_res = split_secret(&combined, 2, 3);
+    combined.zeroize();
+    let shares = shares_res.map_err(|e| JsValue::from_str(&e.to_string()))?;
+    serde_wasm_bindgen::to_value(&shares).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
 /// Reconstructs the full key bundle (including `st:ton:...` meta-address) from any 2 valid recovery shares.
@@ -230,33 +420,39 @@ struct WasmRecoveredKeys {
 pub fn combine_recovery_shares(shares_js: JsValue) -> Result<JsValue, JsValue> {
     let shares: Vec<String> = serde_wasm_bindgen::from_value(shares_js)
         .map_err(|e| JsValue::from_str(&format!("invalid shares: {e}")))?;
-    let secret = combine_shares(&shares).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let mut secret = combine_shares(&shares).map_err(|e| JsValue::from_str(&e.to_string()))?;
     if secret.len() != 64 {
+        secret.zeroize();
         return Err(JsValue::from_str("reconstructed secret has invalid length"));
     }
-    let spend_bytes: [u8; 32] = secret[..32].try_into().unwrap();
-    let view_bytes: [u8; 32] = secret[32..64].try_into().unwrap();
-    let spend_scalar = curve25519_dalek::scalar::Scalar::from_bytes_mod_order(spend_bytes);
-    let view_scalar = curve25519_dalek::scalar::Scalar::from_bytes_mod_order(view_bytes);
-    let spend_pk = (curve25519_dalek::constants::ED25519_BASEPOINT_POINT * spend_scalar)
-        .compress()
-        .to_bytes();
-    let view_pk = (curve25519_dalek::constants::ED25519_BASEPOINT_POINT * view_scalar)
-        .compress()
-        .to_bytes();
-    let meta = StealthMetaAddress::from_bytes(spend_pk, view_pk)
-        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let mut spend_bytes = [0u8; 32];
+    let mut view_bytes = [0u8; 32];
+    spend_bytes.copy_from_slice(&secret[..32]);
+    view_bytes.copy_from_slice(&secret[32..64]);
+    secret.zeroize();
 
-    let out = WasmRecoveredKeys {
-        meta_address: meta.encode(),
-        spend_scalar_hex: hex::encode(spend_bytes),
-        view_scalar_hex: hex::encode(view_bytes),
+    let kp_res = StealthKeyPair::from_scalar_bytes(spend_bytes, view_bytes);
+    let out = match kp_res {
+        Ok(kp) => {
+            let res = WasmRecoveredKeys {
+                meta_address: kp.meta_address().encode(),
+                spend_scalar_hex: hex::encode(spend_bytes),
+                view_scalar_hex: hex::encode(view_bytes),
+            };
+            spend_bytes.zeroize();
+            view_bytes.zeroize();
+            res
+        }
+        Err(e) => {
+            spend_bytes.zeroize();
+            view_bytes.zeroize();
+            return Err(JsValue::from_str(&e.to_string()));
+        }
     };
     serde_wasm_bindgen::to_value(&out).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
 /// Generates a single-payment selective-disclosure receipt (`obvel-rcpt:...`).
-/// Proves ownership of ONLY this one stealth address without exposing any other funds.
 #[wasm_bindgen]
 pub fn create_receipt(
     spend_scalar_hex: &str,
@@ -266,11 +462,13 @@ pub fn create_receipt(
     note: &str,
     issued_at_sec: f64,
 ) -> Result<String, JsValue> {
-    let spend = decode_32(spend_scalar_hex)?;
-    let tweak = decode_32(tweak_hex)?;
-    let spend_scalar = curve25519_dalek::scalar::Scalar::from_bytes_mod_order(spend);
-    let sk = StealthSigningKey::derive(spend_scalar, &tweak)
-        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let mut spend_scalar = decode_canonical_scalar(spend_scalar_hex)?;
+    let mut tweak = decode_32(tweak_hex)?;
+    let sk_res = StealthSigningKey::derive(spend_scalar, &tweak);
+    spend_scalar.zeroize();
+    tweak.zeroize();
+
+    let sk = sk_res.map_err(|e| JsValue::from_str(&e.to_string()))?;
     create_payment_receipt(
         &sk,
         parse_network(is_testnet),
@@ -288,4 +486,3 @@ pub fn verify_receipt(encoded_receipt: &str) -> Result<JsValue, JsValue> {
         .map_err(|e| JsValue::from_str(&e.to_string()))?;
     serde_wasm_bindgen::to_value(&receipt).map_err(|e| JsValue::from_str(&e.to_string()))
 }
-

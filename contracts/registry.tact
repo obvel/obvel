@@ -33,10 +33,12 @@ contract StealthAnnouncementRegistry with Deployable {
     }
 
     // Any sender (or gasless relayer) can emit an announcement.
+    // Metadata is bounded to <= 512 bits with 0 child refs to prevent cell-overflow DoS.
     // Excess TON attached to the message is refunded immediately to the sender.
     receive(msg: AnnounceStealth) {
         require(msg.schemeId == 1, "Unsupported stealth schemeId");
         require(msg.ephemeralPubkey != 0, "Invalid ephemeral pubkey");
+        require(msg.metadata.bits() <= 512 && msg.metadata.refs() == 0, "Metadata exceeds 512-bit bound");
 
         self.totalAnnouncements += 1;
 

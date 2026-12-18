@@ -215,6 +215,145 @@ fn single_payment_receipt_verifies_and_rejects_tampering() {
         stealth_core::verify_payment_receipt(&bad),
         Err(StealthError::InvalidReceipt)
     );
+
+    // P0-1 regression: cross-field delimiter collision ("10" + "a|b" vs "10|a" + "b") MUST fail!
+    let rcpt_pipe =
+        stealth_core::create_payment_receipt(&sk, Network::Mainnet, "10", "a|b", 1766000000)
+            .expect("create pipe receipt");
+    let raw_b64 = rcpt_pipe.strip_prefix("obvel-rcpt:").unwrap();
+    let mut parsed: stealth_core::PaymentReceipt = serde_json::from_slice(
+        &base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, raw_b64)
+            .unwrap(),
+    )
+    .unwrap();
+    parsed.amount = "10|a".to_string();
+    parsed.note = "b".to_string();
+    let forged = format!(
+        "obvel-rcpt:{}",
+        base64::Engine::encode(
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+            serde_json::to_vec(&parsed).unwrap()
+        )
+    );
+    assert_eq!(
+        stealth_core::verify_payment_receipt(&forged),
+        Err(StealthError::InvalidReceipt)
+    );
+}
+
+#[test]
+fn rejects_non_canonical_and_zero_scalars() {
+    let kp = StealthKeyPair::from_master_seed(&[0x33u8; 32]).unwrap();
+
+    // Zero spend scalar must be rejected
+    let valid_tweak = [0x01u8; 32];
+    assert_eq!(
+        StealthSigningKey::derive(Scalar::ZERO, &valid_tweak).err(),
+        Some(StealthError::DegenerateKey)
+    );
+
+    // Non-canonical tweak (>= L) must be rejected instead of silently reduced
+    let non_canonical = [0xFFu8; 32];
+    assert_eq!(
+        StealthSigningKey::derive(kp.spend_scalar(), &non_canonical).err(),
+        Some(StealthError::NonCanonicalScalar)
+    );
+    assert_eq!(
+        StealthKeyPair::from_scalar_bytes(non_canonical, kp.export_view_scalar_bytes()).err(),
+        Some(StealthError::NonCanonicalScalar)
+    );
+
+    // Zero view scalar must be rejected by scanner
+    let pay = generate_stealth_payment(&kp.meta_address(), Network::Mainnet).unwrap();
+    let ann = Announcement {
+        ephemeral_pubkey: pay.ephemeral_pubkey,
+        view_tag: pay.view_tag,
+        stealth_address_hash: Some(pay.address.hash),
+    };
+    assert_eq!(
+        scan_announcement(&kp.meta_address(), Scalar::ZERO, &ann, Network::Mainnet),
+        Err(StealthError::DegenerateKey)
+    );
+}
+
+#[test]
+fn scanner_rejects_mixed_order_and_small_order_announcements() {
+    let kp = StealthKeyPair::from_master_seed(&[0x44u8; 32]).unwrap();
+    let meta = kp.meta_address();
+    let pay = generate_stealth_payment(&meta, Network::Mainnet).unwrap();
+
+    // All 8 small-order points must return InvalidPointOrder immediately
+    for t_pt in EIGHT_TORSION.iter() {
+        let ann = Announcement {
+            ephemeral_pubkey: t_pt.compress().to_bytes(),
+            view_tag: 0,
+            stealth_address_hash: None,
+        };
+        assert_eq!(
+            scan_announcement(&meta, kp.view_scalar(), &ann, Network::Mainnet),
+            Err(StealthError::InvalidPointOrder)
+        );
+    }
+
+    // Mixed-order ephemeral point (valid R_eph + non-identity torsion) MUST NEVER match,
+    // even if attacker guesses/sets the exact view_tag!
+    let base_eph = curve25519_dalek::edwards::CompressedEdwardsY(pay.ephemeral_pubkey)
+        .decompress()
+        .unwrap();
+    let mixed = (base_eph + EIGHT_TORSION[1]).compress().to_bytes();
+    for tag in 0u8..=255u8 {
+        let ann = Announcement {
+            ephemeral_pubkey: mixed,
+            view_tag: tag,
+            stealth_address_hash: None,
+        };
+        let res = scan_announcement(&meta, kp.view_scalar(), &ann, Network::Mainnet);
+        assert!(
+            matches!(res, Ok(None) | Err(StealthError::InvalidPointOrder)),
+            "mixed-order point must never yield a valid ScannedPayment"
+        );
+    }
+}
+
+#[test]
+fn shamir_rejects_corrupted_extra_share_and_compact_scanner_matches() {
+    let secret = [0x9Cu8; 64];
+    let shares = stealth_core::split_secret(&secret, 2, 3).unwrap();
+
+    // All 3 consistent shares succeed
+    let ok = stealth_core::combine_shares(&shares).expect("3 consistent shares must pass");
+    assert_eq!(ok.as_slice(), &secret);
+
+    // Corrupting the 3rd share (beyond threshold=2) MUST be detected and rejected!
+    let mut bad3 = shares[2].clone();
+    bad3.pop();
+    bad3.push(if shares[2].ends_with('A') { 'B' } else { 'A' });
+    assert_eq!(
+        stealth_core::combine_shares(&[shares[0].clone(), shares[1].clone(), bad3]),
+        Err(StealthError::InvalidShare)
+    );
+
+    // Compact binary batch scanner matches single-item scan
+    let kp = StealthKeyPair::from_master_seed(&[0x55u8; 32]).unwrap();
+    let stranger = StealthKeyPair::from_master_seed(&[0x66u8; 32]).unwrap();
+    let p_noise = generate_stealth_payment(&stranger.meta_address(), Network::Testnet).unwrap();
+    let p_real = generate_stealth_payment(&kp.meta_address(), Network::Testnet).unwrap();
+
+    let mut packed = Vec::with_capacity(stealth_core::COMPACT_ANNOUNCEMENT_LEN * 2);
+    packed.extend_from_slice(&p_noise.ephemeral_pubkey);
+    packed.push(p_noise.view_tag);
+    packed.extend_from_slice(&p_noise.address.hash);
+    packed.extend_from_slice(&p_real.ephemeral_pubkey);
+    packed.push(p_real.view_tag);
+    packed.extend_from_slice(&p_real.address.hash);
+
+    let scanner = stealth_core::PreparedScanner::new(kp.meta_address(), kp.view_scalar()).unwrap();
+    let found = scanner
+        .scan_compact_batch(&packed, Network::Testnet)
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].index, 1);
+    assert_eq!(found[0].payment.address, p_real.address);
 }
 
 #[test]

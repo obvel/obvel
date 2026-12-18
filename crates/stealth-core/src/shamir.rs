@@ -16,37 +16,33 @@ use crate::StealthError;
 
 const SHARE_PREFIX: &str = "obvel-key-";
 const SHARE_MAGIC: u8 = 0x4F; // 'O'
+const SHAMIR_CHECKSUM_DOMAIN: &[u8] = b"OBVEL-SHAMIR-V1";
 
-/// GF(2^8) multiplication modulo x^8 + x^4 + x^3 + x + 1 (0x11b).
+/// Constant-time (branchless) GF(2^8) multiplication modulo x^8 + x^4 + x^3 + x + 1 (0x11b).
 #[inline]
 fn gf_mul(mut a: u8, mut b: u8) -> u8 {
     let mut p: u8 = 0;
     for _ in 0..8 {
-        if (b & 1) != 0 {
-            p ^= a;
-        }
-        let hi = a & 0x80;
-        a <<= 1;
-        if hi != 0 {
-            a ^= 0x1b;
-        }
+        let bit_mask = 0u8.wrapping_sub(b & 1);
+        p ^= a & bit_mask;
+        let hi_mask = 0u8.wrapping_sub(a >> 7);
+        a = (a << 1) ^ (0x1b & hi_mask);
         b >>= 1;
     }
     p
 }
 
-/// GF(2^8) multiplicative inverse via Fermat's little theorem: a^(254).
+/// Constant-time GF(2^8) multiplicative inverse via fixed addition chain for a^254.
 fn gf_inv(a: u8) -> u8 {
     debug_assert!(a != 0, "division by zero in GF(256)");
     let mut result: u8 = 1;
     let mut base = a;
-    let mut exp: u8 = 254;
-    while exp > 0 {
-        if (exp & 1) != 0 {
+    // Fixed 8-iteration exponentiation for constant exp = 254 (0b1111_1110)
+    for bit in 0..8 {
+        if ((254u8 >> bit) & 1) != 0 {
             result = gf_mul(result, base);
         }
         base = gf_mul(base, base);
-        exp >>= 1;
     }
     result
 }
@@ -61,8 +57,30 @@ fn eval_poly(coeffs: &[u8], x: u8) -> u8 {
 }
 
 fn checksum4(data: &[u8]) -> [u8; 4] {
-    let digest = Sha256::digest(data);
+    let mut h = Sha256::new();
+    h.update(SHAMIR_CHECKSUM_DOMAIN);
+    h.update(data);
+    let digest = h.finalize();
     [digest[0], digest[1], digest[2], digest[3]]
+}
+
+/// Evaluates the Lagrange interpolating polynomial through `points` at arbitrary `x_eval` in GF(256).
+fn lagrange_eval(points: &[(u8, u8)], x_eval: u8) -> u8 {
+    let mut out: u8 = 0;
+    for i in 0..points.len() {
+        let (xi, yi) = points[i];
+        let mut num: u8 = 1;
+        let mut den: u8 = 1;
+        for (j, &(xj, _)) in points.iter().enumerate() {
+            if i == j {
+                continue;
+            }
+            num = gf_mul(num, x_eval ^ xj);
+            den = gf_mul(den, xi ^ xj);
+        }
+        out ^= gf_mul(yi, gf_mul(num, gf_inv(den)));
+    }
+    out
 }
 
 /// Splits `secret` into `total` encoded shares requiring `threshold` shares to reconstruct.
@@ -111,11 +129,15 @@ pub fn split_secret(
     rand_coeffs.zeroize();
     payload.zeroize();
 
-    let encoded = shares_raw
-        .into_iter()
+    let encoded: Vec<String> = shares_raw
+        .iter()
         .enumerate()
         .map(|(i, raw)| format!("{}{}:{}", SHARE_PREFIX, i + 1, URL_SAFE_NO_PAD.encode(raw)))
         .collect();
+
+    for raw in &mut shares_raw {
+        raw.zeroize();
+    }
 
     Ok(encoded)
 }
@@ -193,18 +215,47 @@ pub fn combine_shares(encoded_shares: &[String]) -> Result<Vec<u8>, StealthError
     }
 
     let mut payload = vec![0u8; payload_len];
-    for byte_idx in 0..payload_len {
+    for (byte_idx, out_byte) in payload.iter_mut().enumerate() {
         let mut val: u8 = 0;
         for (i, (_, share_body)) in used.iter().enumerate() {
             val ^= gf_mul(share_body[byte_idx], lambdas[i]);
         }
-        payload[byte_idx] = val;
+        *out_byte = val;
+    }
+
+    // If caller supplied more than `threshold` shares, verify EVERY extra share lies on the
+    // exact same degree-(threshold-1) polynomial so corrupted extra shares are never ignored.
+    if parsed.len() > threshold {
+        let mut pts = vec![(0u8, 0u8); threshold];
+        for byte_idx in 0..payload_len {
+            for (i, (xi, body)) in used.iter().enumerate() {
+                pts[i] = (*xi, body[byte_idx]);
+            }
+            for (xk, extra_body) in &parsed[threshold..] {
+                if lagrange_eval(&pts, *xk) != extra_body[byte_idx] {
+                    pts.zeroize();
+                    lambdas.zeroize();
+                    payload.zeroize();
+                    for (_, b) in &mut parsed {
+                        b.zeroize();
+                    }
+                    return Err(StealthError::InvalidShare);
+                }
+            }
+        }
+        pts.zeroize();
+    }
+
+    lambdas.zeroize();
+    for (_, b) in &mut parsed {
+        b.zeroize();
     }
 
     let secret_len = payload_len - 4;
-    let secret = payload[..secret_len].to_vec();
+    let mut secret = payload[..secret_len].to_vec();
     let tag = &payload[secret_len..];
     if checksum4(&secret) != tag {
+        secret.zeroize();
         payload.zeroize();
         return Err(StealthError::InvalidShare);
     }

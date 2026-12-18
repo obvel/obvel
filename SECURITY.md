@@ -1,32 +1,41 @@
-# Security Model & Architecture
+# Security Policy & Threat Model
 
-## Core Security Invariants
+**Status:** Phase 1 experimental release (`v0.1.0`, pre-audit). `stealth-core` has internal exhaustive/property tests, Lean 4 algebraic proofs, and 3-way differential verification, but has **not yet undergone an external third-party cryptographic audit**. Do not route funds you cannot afford to lose through pre-audit software.
 
-1. **Zero-TVL Protocol Architecture**
-   Obvel never custodies user funds in a shared smart contract. Every stealth payment settles directly into a standard, audited TON `WalletContractV5R1` (canonical code hash `20834b7b72b112147e1b2fb457b84e74d1a30f04f737d4f62a668e9552d2b72f`, depth `6`) controlled solely by the recipient's locally derived key. The on-chain `StealthAnnouncementRegistry` refunds all unused gas and holds 0 TON.
+---
 
-2. **Ed25519 Small-Subgroup & Identity Defense**
-   Every compressed Ed25519 point (`spend`, `view`, `ephemeral`, `stealth`) is strictly validated in `crates/stealth-core/src/keys.rs`:
-   - Canonical compressed encoding (`point.compress() == input`),
-   - Non-small-order (`!point.is_small_order()`, rejecting the identity point per TVM Global v14),
-   - Prime-order subgroup membership (`point.is_torsion_free()`), eliminating small-subgroup ECDH key-recovery vectors.
+## 1. Architectural Security Invariants
 
-3. **Raw-Scalar RFC 8032 Signing (`CHKSIGNU` Compatible)**
-   Because stealth key derivation computes $`a_{\text{stealth}} = (s_{\text{spend}} + t) \bmod L`$, signing bypasses RFC 8032 SHA-512 seed clamping while deriving a deterministic, domain-separated nonce prefix (`TON-STEALTH-V1-NONCE`). Signatures are verified strictly by `ed25519-dalek::verify_strict`, `@ton/crypto::signVerify`, and TVM `CHKSIGNU` inside `@ton/sandbox` for both external and gasless internal W5 transfers.
+1. **Zero Pooled TVL:**
+   The on-chain `StealthAnnouncementRegistry` holds `0 TON` and `0 Jettons`. User funds reside exclusively in standard, audited TON `WalletContractV5R1` contracts (`code_hash = 20834b7b...2b72f`, `code_depth = 6`) controlled solely by the recipient's derived stealth key.
+2. **Torsion-Free Ed25519 Key Validation & Cofactor-Cleared Scanning:**
+   Every spend, view, ephemeral, and stealth public key is validated for canonical Ed25519 decompression, non-small-order (`!is_small_order()`, rejecting the identity point per TVM Global v14), and strict prime-order subgroup membership (`is_torsion_free()`). During high-throughput scanning, `PreparedScanner` computes $[s_{\text{view}} \cdot 8^{-1} \bmod L]([8]R_{\text{eph}})$, annihilating any $E[8]$ torsion component in 3 doublings (0 bits of $s_{\text{view}} \bmod 8$ leaked) and enforcing full `is_torsion_free()` on every view-tag match.
+3. **Canonical Scalars & Raw-Scalar RFC 8032 Signing:**
+   `StealthSigningKey::derive` strictly rejects zero scalars and non-canonical scalars $\ge L$ (`Scalar::from_canonical_bytes`) to prevent divergent nonce derivation. Because stealth derivation computes $`a_{\text{stealth}} = (s_{\text{spend}} + t) \bmod L`$, signing bypasses RFC 8032 seed clamping while using a deterministic, domain-separated nonce prefix (`TON-STEALTH-V1-NONCE`). Ephemeral signing scalars and digests are zeroized on drop/exit.
+4. **Hardened Browser/WASM Key Lifecycle:**
+   - Inside Telegram (`>= 9.0` with `SecureStorage`), keys are stored **exclusively** in Telegram's hardware-backed `SecureStorage` (any legacy `localStorage` entry is purged).
+   - Outside Telegram in production builds, keys remain strictly ephemeral in-memory (plaintext `localStorage` fallback is restricted to `DEV` builds).
+   - `WasmStealthSession` keeps secret scalars inside WASM linear memory (`ZeroizeOnDrop`), and `miniapp/index.html` enforces a strict Content-Security-Policy (CSP).
+   - **Important:** Browser WASM is **not** a hardware enclave. Any active XSS in the same origin can invoke exported signing APIs during an unlocked session.
+5. **Pre-Sign Relayer Verification (Gasless W5):**
+   Before signing any gasless USDT transfer returned by TONAPI `/v2/gasless/estimate`, `miniapp/src/gasless.ts` independently decodes every returned TEP-74 cell and verifies target jetton wallet, recipient address, exact net amount (after commission deduction), and a hard `2.00 USDT` commission cap.
+6. **Constant-Time Shamir 2-of-3 Recovery & Length-Prefixed Receipts (`v2`):**
+   - `crates/stealth-core/src/shamir.rs` uses branchless constant-time GF(256) arithmetic (exhaustively verified across all `65,536` pairs), verifies consistency across all extra shares beyond threshold, and binds a domain-separated 4-byte SHA-256 tag (`OBVEL-SHAMIR-V1`).
+   - `crates/stealth-core/src/receipt.rs` (`v2`) uses unambiguous length-prefixed framing (`u32 BE len || bytes`) to prevent cross-field delimiter forgery.
 
-4. **Client-Side Secret Isolation**
-   - All private scalars live strictly on the user's device (Telegram `SecureStorage` on Bot API 9.0+ or browser local storage fallback).
-   - Secret structs (`StealthKeyPair`, `StealthSigningKey`) implement `ZeroizeOnDrop`.
-   - 2-of-3 Social Recovery uses information-theoretically secure Shamir's Secret Sharing over $GF(2^8)$ (AES polynomial `0x11b`) with an embedded 4-byte SHA-256 integrity checksum. Any single share reveals zero bits of key material.
-   - Single-payment receipts (`obvel-rcpt:...`) are signed exclusively by the one-time stealth key for that single address; `spend_scalar` and `view_scalar` are never embedded.
+---
 
-5. **Full Self-Custody Escape Hatch**
-   Users never depend on hosted UI availability. The standalone `stealth-cli` crate compiles natively from the exact same `stealth-core` source to recover and sign offline.
+## 2. Explicit Non-Goals & Privacy Boundaries
 
-## Scope & Honest Limitations (Phase 1)
-- Stealth addresses prevent **public observers and counterparties** from linking payments to a user's main wallet, and isolate incoming counterparty AML risk per address.
-- Consolidating multiple stealth wallets into a single public exchange deposit address will link those wallets on-chain; users should spend/swap directly from stealth wallets (or wait for Phase 2 ZK Privacy Pools on TVM `BLS12-381`).
-- This codebase has not yet undergone a formal third-party audit. Test thoroughly on Testnet before handling large Mainnet balances.
+See [`docs/PRIVACY_EVALUATION.md`](docs/PRIVACY_EVALUATION.md) for quantitative observer-model measurements (O1–O5):
+- Obvel is **NOT a mixer** and does **NOT** hide transaction amounts or sender addresses.
+- Sweeping multiple stealth wallets to one static exchange or main wallet links **100%** of consolidated addresses on-chain.
+- Direct per-address balance polling from a single IP leaks address clustering to RPC operators (mitigate via compact announcement stream sync + independent/proxied balance checks).
+- Gasless relayers observe `wallet_public_key`, destination, commission, and network IP across requests.
+- Obvel is **NOT** designed to evade AML/KYC obligations or sanctions enforcement.
 
-## Reporting Vulnerabilities
-Please open a private security advisory in the repository or contact the maintainers directly before public disclosure.
+---
+
+## 3. Reporting a Vulnerability
+
+Please report cryptographic flaws, key-leakage bugs, or TVM/W5 edge cases privately via **GitHub Private Vulnerability Reporting** (`Security -> Advisories -> Report a vulnerability` on `obvel/obvel`) rather than opening a public issue.

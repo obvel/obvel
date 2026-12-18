@@ -8,11 +8,11 @@
 
 [![CI](https://github.com/obvel/obvel/actions/workflows/ci.yml/badge.svg)](https://github.com/obvel/obvel/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-111318.svg)](LICENSE)
-![WASM Core](https://img.shields.io/badge/wasm%20core-84%20KB%20gzip-10b981.svg)
+![WASM Core](https://img.shields.io/badge/wasm%20core-88%20KB%20gzip-10b981.svg)
 
-**Obvel** is a non-custodial Ed25519 stealth-address protocol and Telegram Mini App for **TON `WalletContractV5R1` (W5)** — letting users receive USDT/TON on fresh one-time wallets without exposing their main balance, spend gaslessly via TONAPI W5, and screen addresses locally before sending.
+**Obvel** is a non-custodial, zero-TVL Ed25519 stealth-address protocol, SDK, and reference Telegram Mini App for **TON `WalletContractV5R1` (W5)** — giving recipients native payment unlinkability without pooled contracts, custody, or L1 changes.
 
-**Status:** Phase 1 experimental release (pre-audit). Funds sit only in standard audited TON `WalletContractV5R1` contracts (`0` pooled TVL), while `stealth-core` Rust/WASM has not yet undergone a third-party audit.
+**Status:** Phase 1 experimental release (`v0.1.0`, pre-audit). User funds reside exclusively in standard audited TON `WalletContractV5R1` accounts (`0` pooled TVL), while `stealth-core` has not yet undergone an external third-party audit.
 
 ---
 
@@ -22,60 +22,68 @@
 | :--- | :---: | :---: | :---: | :---: |
 | Custodial `@wallet` / bot checks | No | **Yes** | Custodial | Yes |
 | Static public `Wallet W5` | **Yes** | No | None | Yes |
-| Shared mixer / privacy pool | No | CEX AML flag risk | **High (shared TVL)** | No |
-| **Obvel (Stealth + W5)** | **No** | **No** | **Zero** | **Yes** |
+| Shared mixer / privacy pool | No | CEX flag risk | **High (shared TVL)** | No |
+| **Obvel (Stealth + W5)** | **No** | **No** | **Zero** | **Yes (Mainnet W5)** |
 
-**What Obvel deliberately does not do (Phase 1):** Obvel is **not** a mixer and does not break on-chain links if you manually sweep multiple stealth wallets into the same public exchange deposit address. Spend or swap directly from stealth wallets, or follow Phase 2 (compliant ZK Privacy Pools on TVM `BLS12-381`).
+**Honest Scope (Phase 1):** Obvel provides **recipient unlinkability against passive observers**, NOT full anonymity or amount confidentiality. Sweeping multiple stealth wallets to one static exchange address links 100% of swept wallets (quantified in [docs/PRIVACY_EVALUATION.md](docs/PRIVACY_EVALUATION.md)). Obvel is **not** a mixer or AML-evasion tool.
 
 ---
 
-## Verify in 60 Seconds
-
-Prerequisites: Rust (`wasm32-unknown-unknown`), `wasm-pack`, Node.js `>=20`.
+## Verify Everything Locally in 60 Seconds
 
 ```bash
-# 1. Lint & run Rust unit + 256-case property-based security tests
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+# 1. Rust clippy + unit + proptest + exhaustive GF(256)/Lagrange/W5 invariants
+cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 
-# 2. Build WASM and cross-verify against @ton/ton, @ton/crypto & real TVM (@ton/sandbox)
-cd verify-ton && npm install && cd ..
-make verify
+# 2. Build Node & Web WASM bundles (~88 KB gzip)
+wasm-pack build crates/stealth-wasm --target nodejs --release --out-dir ../../verify-ton/wasm-pkg
+wasm-pack build crates/stealth-wasm --target web --release --out-dir ../../miniapp/src/wasm
 
-# 3. Build & launch the Telegram Mini App locally
-cd miniapp && npm install && cd ..
-make build
-cd miniapp && npm run dev
+# 3. Cross-verify against @ton/ton, @ton/crypto & real TVM (@ton/sandbox: external, gasless, 0-TON undeployed, recovery)
+cd verify-ton && npm ci && node verify.mjs && node tvm-sandbox.mjs && cd ..
+
+# 4. Run 3-way differential verification (Pure Python <-> Rust/WASM <-> @ton/ton) on 13 deterministic vectors
+python3 test-vectors/generate_and_verify.py
+
+# 5. Run @obvel/sdk wallet integration example & quantitative privacy evaluation
+node sdk/typescript/examples/wallet-integration.mjs
+node eval/privacy-eval.mjs
 ```
-
-`make verify` compiles `stealth-wasm`, proves bit-exact `WalletContractV5R1` address derivation against `@ton/ton` (Mainnet `0x7FFFFF11` and Testnet `0x7FFFFFFD`), benchmarks scanning 1,000 announcements (~137 ms in single-threaded WASM), and executes **both** an external W5 deploy+spend and a gasless internal W5 relayer transfer inside real `@ton/sandbox` TVM (`exitCode = 0`).
 
 ---
 
-## Architecture
+## Architecture & Engineering Artifacts
 
 ```text
+obvel/
 ├── crates/
-│   ├── stealth-core/     # Audited-dependency Rust core (curve25519-dalek, ed25519-dalek, zeroize):
-│   │                     # torsion-free ECDH, 1-byte view tags, raw-scalar RFC 8032 signing,
-│   │                     # WalletContractV5R1 hashing, GF(256) Shamir 2-of-3, receipts, Bloom filter
-│   ├── stealth-wasm/     # wasm-bindgen WebAssembly package (~84 KB gzipped)
-│   └── stealth-cli/      # Standalone offline recovery & verification CLI
-├── contracts/
-│   └── registry.tact     # Minimal zero-TVL StealthAnnouncementRegistry (refunds all gas)
-├── scripts/
-│   └── build-bloom.mjs   # Compiles live ton-studio/ton-labels scams into 0.9 KB shield.tsbf
-├── verify-ton/
-│   ├── verify.mjs        # Cross-verification against @ton/ton & @ton/crypto
-│   └── tvm-sandbox.mjs   # Real TVM (@ton/sandbox) external & gasless internal W5 tests
-└── miniapp/              # Telegram Mini App (React + Vite + TON Connect + TONAPI Gasless W5)
+│   ├── stealth-core/     Pure-Rust audited-dep crypto core (cofactor-cleared scan, raw-scalar Ed25519, W5, ct-Shamir, v2 receipts)
+│   ├── stealth-wasm/     WASM bindings + WASM-resident WasmStealthSession + 65B compact binary scanner
+│   └── stealth-cli/      Standalone offline CLI (keygen, pay, scan, sign, split-backup, recover, verify-receipt)
+├── sdk/typescript/       Framework-agnostic @obvel/sdk + <30-line @ton/ton W5 integration example
+├── test-vectors/         13 deterministic cross-language vectors + zero-dep Python Ed25519 verifier
+├── formal/lean/          Zero-dep Lean 4 algebraic proofs (ECDH, cofactor scan, raw-scalar soundness, framing injectivity)
+├── benchmarks/           Reproducible 1k..1M WASM & 4-worker benchmarks (43.2k ann/s, 3.82x real view-tag speedup)
+├── eval/                 Quantitative 5-observer privacy evaluation harness
+├── scripts/              Live TON Testnet/Mainnet infrastructure probes + reproducible Testnet E2E demo
+├── contracts/            Zero-TVL Tact StealthAnnouncementRegistry (bounded <=512-bit metadata)
+├── verify-ton/           @ton/ton + @ton/crypto + @ton/sandbox TVM execution suite
+└── miniapp/              Reference Telegram Mini App (CSP, SecureStorage-only in Telegram, pre-sign relayer validation)
 ```
 
 ---
 
-## Documentation
+## Engineering Reports & Specifications
 
-- **Formal Specification (TEP Draft):** [docs/TEP-stealth-addresses.md](docs/TEP-stealth-addresses.md)
-- **Security Model & Threat Analysis:** [SECURITY.md](SECURITY.md)
-- **TON / Gasless / Phase 2 ZK References:** [docs/RESOURCES.md](docs/RESOURCES.md)
-- **License:** [MIT](LICENSE)
+- **[Draft TEP: Ed25519 Stealth Addresses for TON W5](docs/TEP-stealth-addresses.md)** — RFC-2119 normative spec, TL-B & 65B wire formats, test vectors, and wallet interoperability.
+- **[Repository Audit & Gap Analysis](docs/AUDIT_AND_GAP_ANALYSIS.md)** — Independent P0–P3 audit with code references.
+- **[WASM Benchmarks & Browser Security](docs/BENCHMARKS.md)** — Measured baseline vs optimized vs 4-worker results up to `1,000,000` announcements (`23.16 s` / `43.2k ann/s`) and honest view-tag reality check (`3.82x` real end-to-end speedup).
+- **[Privacy Evaluation & Comparison Matrix](docs/PRIVACY_EVALUATION.md)** — Quantitative O1–O5 observer metrics + 6-protocol comparison matrix.
+- **[Live TON Infrastructure & Testnet Validation](docs/TESTNET_VALIDATION.md)** — Empirical TONAPI/Toncenter probes, real Testnet gasless findings, TVM proof, and reproducible Testnet E2E runner.
+- **[Formal Verification Architecture](docs/FORMAL_VERIFICATION.md)** — Lean 4 proofs, Kani harnesses, exhaustive CI invariants, and explicit TCB boundaries.
+- **[Registry Scaling, Product Validation & Roadmap](docs/ARCHITECTURE_AND_ROADMAP.md)** — Sharding/DoS economics, ecosystem fit, research frontier, unresolved risks, and M1–M4 roadmap.
+- **[Security Policy & Threat Model](SECURITY.md)** — Key lifecycle, relayer verification, and vulnerability reporting.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

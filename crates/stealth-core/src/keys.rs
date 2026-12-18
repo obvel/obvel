@@ -10,6 +10,20 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::{StealthError, DOMAIN_MASTER_SPEND, DOMAIN_MASTER_VIEW, META_ADDRESS_PREFIX};
 
+/// Validates that a 32-byte scalar is strictly canonically reduced (`0 < s < L`).
+/// Prevents non-canonical scalar malleability and divergent nonce derivation.
+pub(crate) fn scalar_from_canonical_nonzero(bytes: &[u8; 32]) -> Result<Scalar, StealthError> {
+    let opt = Scalar::from_canonical_bytes(*bytes);
+    if bool::from(opt.is_none()) {
+        return Err(StealthError::NonCanonicalScalar);
+    }
+    let scalar = opt.unwrap();
+    if scalar == Scalar::ZERO {
+        return Err(StealthError::DegenerateKey);
+    }
+    Ok(scalar)
+}
+
 /// Validates that a 32-byte compressed Ed25519 point:
 /// 1. Decompresses canonically,
 /// 2. Is NOT the identity point (rejected by TVM Global Version 14),
@@ -144,6 +158,35 @@ impl StealthKeyPair {
             spend_pubkey,
             view_pubkey,
         })
+    }
+
+    /// Reconstructs a keypair from canonical non-zero `(s_spend, s_view)` scalar bytes.
+    pub fn from_scalar_bytes(
+        spend_bytes: [u8; 32],
+        view_bytes: [u8; 32],
+    ) -> Result<Self, StealthError> {
+        let mut spend_scalar = scalar_from_canonical_nonzero(&spend_bytes)?;
+        let mut view_scalar = scalar_from_canonical_nonzero(&view_bytes)?;
+
+        let spend_pubkey = (ED25519_BASEPOINT_POINT * spend_scalar)
+            .compress()
+            .to_bytes();
+        let view_pubkey = (ED25519_BASEPOINT_POINT * view_scalar)
+            .compress()
+            .to_bytes();
+
+        decompress_verified_point(&spend_pubkey)?;
+        decompress_verified_point(&view_pubkey)?;
+
+        let out = Self {
+            spend_scalar_bytes: spend_scalar.to_bytes(),
+            view_scalar_bytes: view_scalar.to_bytes(),
+            spend_pubkey,
+            view_pubkey,
+        };
+        spend_scalar.zeroize();
+        view_scalar.zeroize();
+        Ok(out)
     }
 
     pub fn meta_address(&self) -> StealthMetaAddress {

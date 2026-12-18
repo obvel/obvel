@@ -146,4 +146,74 @@ console.log(
   `5. [TEST B - Gasless Internal W5 via Relayer] TVM exitCode=0! seqno=${seqnoAfterB}, Received: ${(Number(receivedB) / 1e9).toFixed(4)} TON`
 );
 
-console.log('\n🎉 REAL TVM SANDBOX VERIFICATION PASSED 100% (BOTH EXTERNAL & GASLESS INTERNAL W5)!');
+// =========================================================================
+// TEST C: Undeployed 0-TON Stealth W5 Gasless Deploy+Spend + Reinstall Recovery
+// =========================================================================
+// Simulates full client wipe -> 2-of-3 Shamir share recovery -> undeployed 0-TON W5 deploy via relayer!
+const shares = wasm.split_recovery_shares(kp.spend_scalar_hex, kp.view_scalar_hex);
+const recovered = wasm.combine_recovery_shares([shares[0], shares[2]]);
+assert.equal(recovered.meta_address, kp.meta_address, 'Shamir recovery must restore exact meta-address');
+
+const paymentC = wasm.create_stealth_payment(recovered.meta_address, false);
+const stealthWalletC = blockchain.openContract(
+  WalletContractV5R1.create({ workchain: 0, publicKey: Buffer.from(paymentC.stealth_pubkey_hex, 'hex') })
+);
+const [matchC] = wasm.scan_announcements_batch(
+  recovered.meta_address,
+  recovered.view_scalar_hex,
+  [
+    {
+      ephemeral_pubkey_hex: paymentC.ephemeral_pubkey_hex,
+      view_tag: paymentC.view_tag,
+      stealth_address_hash_hex: paymentC.raw_address.split(':')[1],
+    },
+  ],
+  false
+);
+assert.ok(matchC, 'recovered keypair must scan announcement');
+
+const recoveredSigner = async (signingCell) => {
+  const sigHex = wasm.sign_stealth_ton_hash(
+    recovered.spend_scalar_hex,
+    matchC.tweak_hex,
+    signingCell.hash().toString('hex')
+  );
+  return Buffer.from(sigHex, 'hex');
+};
+
+const destBeforeC = (await blockchain.getContract(finalDestination.address)).balance;
+const undeployedGaslessBody = await stealthWalletC.createTransfer({
+  seqno: 0,
+  authType: 'internal',
+  signer: recoveredSigner,
+  sendMode: SendMode.PAY_GAS_SEPARATELY + SendMode.IGNORE_ERRORS,
+  messages: [
+    internal({
+      to: finalDestination.address,
+      value: toNano('0.05'),
+      bounce: false,
+      body: 'Undeployed 0-TON Stealth W5 Gasless Deploy + Spend after Shamir Recovery!',
+    }),
+  ],
+});
+
+// Relayer deploys the 0-TON undeployed stealth W5 AND triggers signed_internal in a single tx!
+const deployGaslessRes = await relayerTreasury.send({
+  to: stealthWalletC.address,
+  value: toNano('0.12'), // relayer attaches transit gas (in production, reimbursed via Jetton action)
+  init: stealthWalletC.init,
+  body: undeployedGaslessBody,
+});
+
+const addrCBigInt = BigInt('0x' + stealthWalletC.address.hash.toString('hex'));
+const walletTxC = deployGaslessRes.transactions.find((t) => t.address === addrCBigInt);
+assert.ok(walletTxC, 'undeployed stealth wallet C must deploy and execute');
+assert.equal(walletTxC.description.computePhase?.exitCode, 0, 'undeployed gasless deploy+spend exitCode MUST be 0');
+const destAfterC = (await blockchain.getContract(finalDestination.address)).balance;
+assert.ok(destAfterC - destBeforeC > toNano('0.049'), 'destination must receive transfer from 0-TON undeployed stealth W5');
+assert.equal(await stealthWalletC.getSeqno(), 1, 'undeployed stealth W5 seqno must increment to 1');
+console.log(
+  `6. [TEST C - 0-TON Undeployed Stealth W5 Gasless Deploy+Spend after 2-of-3 Recovery] TVM exitCode=0! seqno=1`
+);
+
+console.log('\n🎉 REAL TVM SANDBOX VERIFICATION PASSED 100% (EXTERNAL, GASLESS, UNDEPLOYED 0-TON, & RECOVERY)!');
