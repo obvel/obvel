@@ -79,7 +79,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: model-checking/kani-github-action@v1.3
-        with:
-          kani-version: "0.68.0"
-          args: "--package stealth-core"
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install pinned Kani 0.68.0 & verify production stealth-core harnesses
+        run: |
+          cargo install --locked --version 0.68.0 kani-verifier
+          cargo kani setup
+          cargo kani --version
+          cargo kani --package stealth-core
