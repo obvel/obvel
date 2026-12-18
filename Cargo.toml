@@ -1,0 +1,32 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/stealth-core",
+    "crates/stealth-wasm",
+    "crates/stealth-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/obvel/obvel"
+
+[workspace.dependencies]
+curve25519-dalek = { version = "4.1", default-features = false, features = ["alloc", "digest", "zeroize"] }
+ed25519-dalek = { version = "2.1", default-features = false, features = ["alloc", "zeroize"] }
+sha2 = "0.10"
+zeroize = { version = "1.8", features = ["derive"] }
+getrandom = { version = "0.2", features = ["js"] }
+base64 = "0.22"
+hex = "0.4"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+

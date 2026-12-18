@@ -1,0 +1,11 @@
+[package]
+name = "stealth-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Standalone offline recovery and verification CLI for TON Stealth Protocol."
+
+[dependencies]
+stealth-core = { path = "../stealth-core" }
+hex.workspace = true
+serde_json.workspace = true

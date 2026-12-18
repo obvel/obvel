@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>Obvel Mark</title>
+  <!-- Pure geometric construction on 256x256 grid:
+       Outer rounded monolith (28..228, r=56) with concentric optical aperture (r=62)
+       cut via evenodd, plus an offset eclipsed core (r=30) shifted +12px on X to
+       evoke "obvelare" (concealing behind a precision shutter/lens). -->
+  <path
+    fill="#000000"
+    fill-rule="evenodd"
+    d="M84,28 H172 A56,56 0 0 1 228,84 V172 A56,56 0 0 1 172,228 H84 A56,56 0 0 1 28,172 V84 A56,56 0 0 1 84,28 Z M128,66 A62,62 0 1 0 128,190 A62,62 0 1 0 128,66 Z"
+  />
+  <circle cx="140" cy="128" r="28" fill="#000000" />
+</svg>

@@ -1,0 +1,12 @@
+{
+  "name": "ton-stealth-cross-verify",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@ton/core": "^0.62.0",
+    "@ton/crypto": "^3.3.0",
+    "@ton/sandbox": "^0.45.0",
+    "@ton/ton": "^15.3.0"
+  }
+}

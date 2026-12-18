@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rust-and-tvm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy, rustfmt
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install wasm-pack
+        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+
+      - name: Rust clippy & tests (unit + proptest)
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+
+      - name: Build WASM (Node & Web)
+        run: |
+          wasm-pack build crates/stealth-wasm --target nodejs --release --out-dir ../../verify-ton/wasm-pkg
+          wasm-pack build crates/stealth-wasm --target web --release --out-dir ../../miniapp/src/wasm
+
+      - name: Cross-verify against @ton/ton, @ton/crypto & real TVM (@ton/sandbox)
+        working-directory: verify-ton
+        run: |
+          npm ci || npm install
+          node verify.mjs
+          node tvm-sandbox.mjs
+
+      - name: Build Mini App (strict TypeScript + Vite)
+        working-directory: miniapp
+        run: |
+          npm ci || npm install
+          npm run build

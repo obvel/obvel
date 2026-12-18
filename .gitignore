@@ -1,0 +1,11 @@
+/target
+.agents/
+skills-lock.json
+*.tsbuildinfo
+verify-ton/node_modules
+verify-ton/wasm-pkg
+miniapp/node_modules
+miniapp/dist
+miniapp/src/wasm
+pkg/
+.DS_Store
