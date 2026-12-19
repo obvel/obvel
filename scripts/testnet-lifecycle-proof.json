@@ -1,0 +1,33 @@
+{
+  "network": "TON Testnet",
+  "timestamp": "2026-12-19T15:16:26.621Z",
+  "registryAddress": "kQBY5v2gLeGMWaE2vx7XQpXLrP9HRfsjNmnP6sfrBIrmIm4q",
+  "registryRaw": "0:58e6fda02de18c59a136bf1ed74295cbacff4745fb233669cfeac7eb048ae622",
+  "senderAddress": "0QCFvnMlfVjfbdG4PEwvOEx2MBRIPiWJB-qLpgfInt_rVEOB",
+  "steps": {
+    "registryDeploy": {
+      "txHash": "7a7aa93403655fa74677fab9dd3a2b47928efc3f2fa8194189d720e718ac11fb",
+      "explorer": "https://testnet.tonviewer.com/transaction/7a7aa93403655fa74677fab9dd3a2b47928efc3f2fa8194189d720e718ac11fb",
+      "verifiedRegistryBalanceNano": 10000000,
+      "verifiedTotalAnnouncements": 2
+    },
+    "recipientMetaAddress": "st:ton:M8JwKKcFovefU8c9NaxmdbCmeUX9noNJgeHjv4uLOHbcj9rFwzWhOhASsdyDZaxB61TGoEvBYZi4ZslYstVm1Q",
+    "senderPayment": {
+      "stealthAddress": "0QBG8_3nkmMvcwCKzl6_SR5P2dA7GIaHHyYSIZNVfwyl9gtu",
+      "stealthRaw": "0:46f3fde792632f73008ace5ebf491e4fd9d03b1886871f26122193557f0ca5f6",
+      "paymentTxHash": "a8f9b50d180a0824e27bc6d76da07f0d8a368e4a8ecd40d23b9a7229b6878823",
+      "paymentExplorer": "https://testnet.tonviewer.com/transaction/a8f9b50d180a0824e27bc6d76da07f0d8a368e4a8ecd40d23b9a7229b6878823",
+      "announcementTxHash": "134ed025c875ef2500feba423aff1261269b946af363f4188b791d41e01021fd",
+      "announcementExplorer": "https://testnet.tonviewer.com/transaction/134ed025c875ef2500feba423aff1261269b946af363f4188b791d41e01021fd"
+    },
+    "recipientDiscoveryAndSpend": {
+      "liveRegistryEventsScanned": 2,
+      "recoveredFromShares": [
+        "share_1",
+        "share_3"
+      ],
+      "spendTxHash": "774ee4150f8a1cc57512514c91d7e834dcabac45899afcb922db456e0078a8ae",
+      "spendExplorer": "https://testnet.tonviewer.com/transaction/774ee4150f8a1cc57512514c91d7e834dcabac45899afcb922db456e0078a8ae"
+    }
+  }
+}

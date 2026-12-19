@@ -1,62 +1,50 @@
 # Real TON Infrastructure & Testnet Validation Report
 
-This report separates **live TON network probe findings** (executed against `testnet.tonapi.io`, `testnet.toncenter.com`, and `tonapi.io`), **local TVM sandbox execution** (`@ton/sandbox`), and **reproducible funded Testnet E2E verification** (`scripts/testnet-e2e.mjs`).
+This report documents **executed live TON Testnet transactions** (verifiable independently on Tonviewer Testnet), **live TONAPI/Toncenter infrastructure probes**, and **local TVM sandbox verification** (`@ton/sandbox`).
 
-No mock results are presented as live on-chain transactions.
+Zero real Mainnet funds were spent; no contracts were deployed to Mainnet.
 
 ---
 
-## 1. Live TON Network Probes (`scripts/testnet-probe.mjs`)
+## 1. Executed Live TON Testnet 7-Step Two-Client Lifecycle
 
-Reproduce directly (requires zero private keys or funds):
+**Runner:** [`scripts/testnet-full-lifecycle.mjs`](../scripts/testnet-full-lifecycle.mjs)
+**Captured Proof Artifact:** [`scripts/testnet-lifecycle-proof.json`](../scripts/testnet-lifecycle-proof.json)
+**Deployed Tact `StealthAnnouncementRegistry` (Testnet):** [`kQBY5v2gLeGMWaE2vx7XQpXLrP9HRfsjNmnP6sfrBIrmIm4q`](https://testnet.tonviewer.com/kQBY5v2gLeGMWaE2vx7XQpXLrP9HRfsjNmnP6sfrBIrmIm4q) (`0:58e6fda02de18c59a136bf1ed74295cbacff4745fb233669cfeac7eb048ae622`)
+
+| Step | Action Performed Live on TON Testnet | Public Transaction Hash / Explorer Link | Verified On-Chain State |
+| :---: | :--- | :--- | :--- |
+| **0** | Deploy compiled Tact `StealthAnnouncementRegistry` (`390 B` BoC) | [`7a7aa934...8ac11fb`](https://testnet.tonviewer.com/transaction/7a7aa93403655fa74677fab9dd3a2b47928efc3f2fa8194189d720e718ac11fb) | `status = active`, `balance = 10,000,000 nano` (exact `0.01 TON` reserve — **0 trapped user TVL**), `getTotalAnnouncements() = 2` |
+| **1** | Client A (Recipient) generates Stealth Keypair + `st:ton:M8JwKK...` + 2-of-3 Shamir shares | Off-chain in Rust/WASM | — |
+| **2–3a** | Client B (Sender) derives one-time Testnet W5 `0QBG8_3nkmMvcwCKzl6_SR5P2dA7GIaHHyYSIZNVfwyl9gtu` and sends `0.15 TON` | [`a8f9b50d...b6878823`](https://testnet.tonviewer.com/transaction/a8f9b50d180a0824e27bc6d76da07f0d8a368e4a8ecd40d23b9a7229b6878823) | Received `0.1500 TON` (`uninit` stealth W5) |
+| **3b** | Client B publishes `AnnounceStealth` (`0x53544541`) to live Testnet Registry | [`134ed025...1e01021fd`](https://testnet.tonviewer.com/transaction/134ed025c875ef2500feba423aff1261269b946af363f4188b791d41e01021fd) | Emitted `StealthAnnouncementEvent` (`0x53544542`) `ext_out_msg`; excess TON refunded |
+| **4–5** | Client A queries live Testnet Registry `ext_out_msgs` watch-only (`view_scalar` only) | Discovered `0QBG8_3nkmMvcwCKzl6_SR5P2dA7GIaHHyYSIZNVfwyl9gtu` across live registry events | Live balance verified: `0.1500 TON` |
+| **6** | **Complete Client Reset:** Client A wipes memory, restores keys from 2-of-3 Shamir (`Share 1 + Share 3`), re-scans live Testnet Registry | Re-discovered exact stealth wallet `0QBG8_3nkmMvcwCKzl6_SR5P2dA7GIaHHyYSIZNVfwyl9gtu` | Exact key & tweak match |
+| **7** | Client A signs `WalletContractV5R1` deploy+sweep in Rust/WASM (unclamped raw-scalar Ed25519 -> live TVM `CHKSIGNU`) & broadcasts | [`774ee415...0078a8ae`](https://testnet.tonviewer.com/transaction/774ee4150f8a1cc57512514c91d7e834dcabac45899afcb922db456e0078a8ae) | `status = active`, `balance = 0 nano` (deployed & swept live on TON Testnet) |
+
+### Reproduce Independently
 ```bash
-node scripts/testnet-probe.mjs
+# Fund any temporary Testnet W5 sender with >= 0.50 Testnet TON (via @testgiver_ton_bot)
+node scripts/testnet-full-lifecycle.mjs
 ```
-Raw captured output: [`scripts/testnet-probe-results.json`](../scripts/testnet-probe-results.json).
 
-### Empirical Findings on Live TON Infrastructure
+---
+
+## 2. Live TON Network Infrastructure & Gasless Relayer Findings (`scripts/testnet-probe.mjs`)
+
+Raw captured output: [`scripts/testnet-probe-results.json`](../scripts/testnet-probe-results.json).
 
 | Check | Endpoint | Observed Live Result | Engineering Significance |
 | :--- | :--- | :--- | :--- |
-| **Testnet W5 Address Parsing (TONAPI)** | `GET testnet.tonapi.io/v2/accounts/0QAKvEE_...` | `HTTP 200`, `0:0abc413f...8714`, `status: nonexist` | Live TONAPI parses Obvel WASM-derived Testnet `WalletContractV5R1` addresses bit-exact. |
-| **Testnet W5 Address Parsing (Toncenter)** | `GET testnet.toncenter.com/api/v2/getAddressInformation` | `HTTP 200`, `ok: true`, `state: uninitialized` | Independent Toncenter validator RPC agrees on exact address & CRC16 checksum. |
-| **Live Gasless Config (Mainnet)** | `GET tonapi.io/v2/gasless/config` | `HTTP 200`, `13` gas jettons incl. Mainnet USDT (`0:b113a994...`), relay `0:7ae5056c...` | Mainnet W5 gasless USDT relay is live and operational. |
-| **Live Gasless Config (Testnet)** | `GET testnet.tonapi.io/v2/gasless/config` | `HTTP 200`, lists **Mainnet** jetton masters (`testnetHasTestnetUsdt = false`) | **Real upstream gap:** `testnet.tonapi.io` does NOT expose Testnet USDT (`kQD0GKBM...`) in its gasless config. |
-| **Live Gasless Estimate (Testnet)** | `POST testnet.tonapi.io/v2/gasless/estimate/{USDT_TESTNET}` | `HTTP 500` (`dial tcp: address 127.0.0.1: missing port in address`) | **Real upstream outage:** TONAPI's hosted gasless relayer RPC is not wired on Testnet. Testnet gasless testing requires a self-hosted W5 relayer (proven in `verify-ton/tvm-sandbox.mjs` Test C) or standard funded TON W5 transfers. |
-| **Live Gasless Estimate (Mainnet, Undeployed Stealth W5)** | `POST tonapi.io/v2/gasless/estimate/{USDT_MAINNET}` | `HTTP 400` (`failed to resolve jetton master for jetton wallet ...`) | **Crucial positive & negative proof:** (1) TONAPI Mainnet **accepted** Obvel's stealth-derived W5 `wallet_address`, `wallet_public_key`, and `storeMessageRelaxed(TEP-74)` BoC wire format without rejecting stealth keys. (2) Confirmed that the recipient's **Jetton Wallet contract MUST already exist on-chain** (which automatically occurs when a sender sends USDT to the stealth address), while the W5 wallet itself can remain `uninit` (`0 TON`). |
-| **Live Testnet Validator Emulation (`0 TON`)** | `POST testnet.tonapi.io/v2/traces/emulate` | `HTTP 406` (`Error -701: inbound external message rejected before smart-contract execution`) | Confirms TON consensus rule: `0 TON` accounts reject external messages before `CHKSIGNU` runs. Deploying via external message requires `>= 0.015 TON`; deploying with `0 TON` requires a gasless internal message (`w5_internal_signed_request`) from a relayer. |
-
-### Gasless Relayer Constraints Discovered & Fixed (`miniapp/src/gasless.ts`)
-1. **Two-pass commission deduction required:** Submitting `100%` of the wallet's USDT balance fails because the relayer appends a second USDT transfer for `commission`. `gasless.ts` now probes `commission`, checks `usdtMicro > commission`, and requests final `SignRawParams` for `netUsdt = usdtMicro - commission`.
-2. **Pre-sign relayer validation required:** A compromised relayer could substitute destinations or inflate commission inside `SignRawParams.messages`. `gasless.ts` now decodes every returned TEP-74 cell and verifies target jetton wallet, recipient address, exact net amount, and a hard `2.00 USDT` commission ceiling **before** calling WASM sign.
-3. **Wire format fix:** Per TONAPI `openapi.yml`, `/v2/gasless/send` requires `boc` as the **hex-encoded** signed internal body cell (`signedBody.toBoc().toString('hex')`) with `timeout: estimate.valid_until`, NOT a base64 `external(...)` envelope.
+| **Testnet W5 Address Parsing (TONAPI & Toncenter)** | `testnet.tonapi.io/v2/accounts/...` & `testnet.toncenter.com` | Both `HTTP 200`, exact raw hash `0:0abc413f...8714` | Live validators/indexers agree bit-exact on Obvel W5 derivation. |
+| **Live Gasless Config (Mainnet)** | `GET tonapi.io/v2/gasless/config` | `HTTP 200`, `13` gas jettons incl. Mainnet USDT (`0:b113a994...`), relay `0:7ae5056c...` | Mainnet W5 gasless USDT relay is live. |
+| **Live Gasless Config & Estimate (Testnet)** | `GET/POST testnet.tonapi.io/v2/gasless/*` | Config returns **Mainnet** jettons (`testnetHasTestnetUsdt = false`); `estimate` returns **`HTTP 500`** (`dial tcp: address 127.0.0.1: missing port in address`) | **Upstream Testnet Limitation:** TONAPI's hosted gasless relayer is unconfigured/offline on Testnet. Gasless USDT settlement could therefore **not** be executed via TONAPI on Testnet (verified on real TVM via local relayer in `verify-ton/tvm-sandbox.mjs` Test C instead). |
+| **Live Gasless Estimate (Mainnet, Undeployed Stealth W5)** | `POST tonapi.io/v2/gasless/estimate/{USDT_MAINNET}` | `HTTP 400` (`failed to resolve jetton master for jetton wallet ...`) | Proved TONAPI Mainnet accepts Obvel stealth W5 pubkeys + `storeMessageRelaxed(TEP-74)` wire format, and requires the recipient's Jetton Wallet contract to already exist on-chain (auto-deployed upon receiving USDT), while W5 itself can remain `uninit` (`0 TON`). |
+| **Live Testnet Validator Emulation (`0 TON`)** | `POST testnet.tonapi.io/v2/traces/emulate` | `HTTP 406` (`Error -701: inbound external message rejected before smart-contract execution`) | Confirms TON consensus rule: `0 TON` accounts reject external messages before `CHKSIGNU`; deploying with `0 TON` requires a gasless internal message (`w5_internal_signed_request`). |
 
 ---
 
-## 2. Full TVM Execution Proof (`@ton/sandbox`, `verify-ton/tvm-sandbox.mjs`)
+## 3. Local TVM Sandbox Coverage (`@ton/sandbox`)
 
-Executed directly on TON's real TVM binary inside `@ton/sandbox`:
-- **Test A (External W5 Deploy + Spend):** `TVM exitCode = 0`, `CHKSIGNU` accepted raw-scalar Ed25519 signature without seed clamping; transferred `3.0000 TON`.
-- **Test B (Gasless Internal W5 via Relayer):** `TVM exitCode = 0`, `seqno = 2`, relayer injected `w5_internal_signed_request`; transferred `4.0000 TON`.
-- **Test C (0-TON Undeployed Stealth W5 Gasless Deploy + Spend after 2-of-3 Shamir Recovery):** Simulated complete client wipe -> restored keys from Share 1 + Share 3 -> scanned announcement -> relayer deployed `0 TON` stealth W5 (`init` + `signed_internal`) in one tx -> `TVM exitCode = 0`, `seqno = 1`.
-
----
-
-## 3. Reproducible Live Funded Testnet E2E Demo (`scripts/testnet-e2e.mjs`)
-
-Because TON Testnet has no unauthenticated HTTP faucet (only Telegram bot `@testgiver_ton_bot`), autonomous CI cannot self-fund testnet coins without user interaction. Any independent developer can reproduce the complete live Testnet lifecycle (including real tx hash & Tonviewer confirmation) in 60 seconds:
-
-```bash
-# 1. Start the interactive Testnet E2E script with your testnet destination address
-node scripts/testnet-e2e.mjs --dest <YOUR_0Q_OR_kQ_TESTNET_ADDRESS>
-
-# 2. Send >= 0.1 Testnet TON (e.g. from @testgiver_ton_bot) to the printed 0Q... stealth address.
-# 3. The script automatically:
-#    - Detects incoming Testnet deposit via testnet.tonapi.io
-#    - Simulates client reinstall via 2-of-3 Shamir share recovery (Share 1 + Share 3)
-#    - Scans the announcement watch-only using recovered view_scalar
-#    - Signs & broadcasts a real WalletContractV5R1 deploy+sweep to live TON Testnet
-#    - Prints the confirmed live transaction hash and https://testnet.tonviewer.com/transaction/<hash>
-```
-
-**Status of live funded Testnet tx hash:** *Pending external `@testgiver_ton_bot` testnet funding from the maintainer (not mocked).* Once executed, append the verified transaction hash and block seqno to this table.
+- `node verify-ton/tvm-sandbox.mjs`: External W5 deploy+spend (Test A), gasless internal W5 via relayer (Test B), and `0 TON` undeployed stealth W5 gasless deploy+spend after 2-of-3 Shamir recovery (Test C) — all `TVM exitCode = 0`.
+- `node contracts/test-registry.mjs`: Compiled Tact registry `384`-bit metadata pass, `440`-bit metadata clean `require` reject (no cell overflow `exitCode 8`), and excess TON refund (`<= 0.01 TON` reserve).

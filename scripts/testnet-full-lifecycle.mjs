@@ -49,15 +49,22 @@ function sleep(ms) {
 }
 
 async function fetchJson(url, opts = {}) {
-  const res = await fetch(url, opts);
-  const text = await res.text();
-  let json = null;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    json = { raw: text };
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const res = await fetch(url, opts);
+    const text = await res.text();
+    if (res.status === 429 || res.status >= 502) {
+      await sleep(2000 * (attempt + 1));
+      continue;
+    }
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = { raw: text };
+    }
+    return { ok: res.ok, status: res.status, json, text };
   }
-  return { ok: res.ok, status: res.status, json, text };
+  return { ok: false, status: 429, json: {}, text: 'rate limited after retries' };
 }
 
 async function getAccount(addrStr) {
@@ -295,7 +302,12 @@ const scan1 = await discoverFromLiveRegistry(clientAInitial.meta_address, client
 assert.ok(scan1.matches.length >= 1, 'Recipient MUST discover payment from live Testnet registry');
 const found1 = scan1.matches.find((m) => m.non_bounceable === payment.non_bounceable);
 assert.ok(found1, 'Discovered address must match live funded stealth address');
-const stealthBalBefore = await getAccount(found1.non_bounceable);
+let stealthBalBefore = { balance: 0n, status: 'nonexist' };
+for (let i = 0; i < 15; i++) {
+  stealthBalBefore = await getAccount(found1.non_bounceable);
+  if (stealthBalBefore.balance >= toNano('0.10')) break;
+  await sleep(3000);
+}
 assert.ok(stealthBalBefore.balance >= toNano('0.10'), 'Live stealth wallet must hold received Testnet TON');
 console.log(
   `  Parsed ${scan1.totalParsedFromChain} live registry events -> matched ${found1.non_bounceable} (${(Number(stealthBalBefore.balance) / 1e9).toFixed(4)} TON)`
