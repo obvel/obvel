@@ -5,7 +5,7 @@ import { TonConnectUIProvider } from '@tonconnect/ui-react';
 import './index.css';
 import App from './App';
 
-const manifestUrl = `${window.location.origin}/tonconnect-manifest.json`;
+const manifestUrl = new URL('./tonconnect-manifest.json', window.location.href).toString();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

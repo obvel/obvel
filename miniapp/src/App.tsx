@@ -221,8 +221,8 @@ export default function App() {
         // Load real compiled ton-studio/ton-labels Bloom index
         try {
           const [bfRes, metaRes] = await Promise.all([
-            fetch('/shield.tsbf'),
-            fetch('/shield-meta.json'),
+            fetch('./shield.tsbf'),
+            fetch('./shield-meta.json'),
           ]);
           if (bfRes.ok) {
             setBloomBytes(new Uint8Array(await bfRes.arrayBuffer()));

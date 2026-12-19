@@ -1,0 +1,59 @@
+name: Deploy Mini App (GitHub Pages)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "miniapp/**"
+      - "crates/stealth-core/**"
+      - "crates/stealth-wasm/**"
+      - "sdk/typescript/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install wasm-pack
+        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+
+      - name: Build Web WASM core
+        run: wasm-pack build crates/stealth-wasm --target web --release --out-dir ../../miniapp/src/wasm
+
+      - name: Build Mini App
+        working-directory: miniapp
+        run: |
+          npm ci
+          npm run build
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: miniapp/dist
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
