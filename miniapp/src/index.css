@@ -5,8 +5,8 @@
 
 :root,
 :root[data-theme='dark'] {
-  --canvas: var(--tg-theme-bg-color, #07080a);
-  --surface: var(--tg-theme-secondary-bg-color, #101216);
+  --canvas: #07080a;
+  --surface: #101216;
   --surface-2: #171a20;
   --hairline: rgba(255, 255, 255, 0.08);
   --hairline-strong: rgba(255, 255, 255, 0.13);
@@ -934,6 +934,53 @@ body {
 
 .spin {
   animation: spin 0.9s linear infinite;
+}
+
+/* Compact vertical rhythm for Telegram Desktop Mini App windows (~600px tall) */
+@media (max-height: 720px) {
+  .app-frame {
+    padding-top: calc(var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px) + 10px);
+    padding-bottom: calc(var(--tg-safe-area-inset-bottom, 0px) + 104px);
+  }
+  .header {
+    margin-bottom: 10px;
+  }
+  .amount-editor {
+    padding: 0 0 10px;
+  }
+  .amount-input {
+    font-size: 42px;
+  }
+  .amount-sign {
+    font-size: 24px;
+  }
+  .preset-row {
+    margin-top: 6px;
+  }
+  .note-input {
+    margin-top: 4px;
+    padding: 2px 8px;
+  }
+  .private-card {
+    padding: 14px 16px;
+    margin-bottom: 12px;
+    border-radius: 22px;
+  }
+  .card-head {
+    margin-bottom: 10px;
+  }
+  .qr-stage {
+    gap: 12px;
+  }
+  .qr-frame {
+    width: 142px;
+    height: 142px;
+    padding: 10px;
+    border-radius: 16px;
+  }
+  .card-foot {
+    padding-top: 10px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

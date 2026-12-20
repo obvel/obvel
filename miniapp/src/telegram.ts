@@ -92,8 +92,9 @@ export function initTelegramEnv(): {
     try {
       wa.ready();
       wa.expand();
-      wa.setHeaderColor?.('bg_color');
-      wa.setBackgroundColor?.('bg_color');
+      const bgHex = wa.colorScheme === 'light' ? '#f4f5f8' : '#07080a';
+      wa.setHeaderColor?.(bgHex);
+      wa.setBackgroundColor?.(bgHex);
     } catch {
       // Safe fallback outside Telegram
     }
