@@ -1,11 +1,11 @@
 # TEP-Draft: Non-Custodial Ed25519 Stealth Addresses for TON Wallet V5R1
 
 - **TEP Number:** Draft (unassigned — for technical review prior to submission to `ton-blockchain/TEPs`)
-- **Status:** Draft v0.2
+- **Status:** Draft v0.3
 - **Target Contract:** Standard audited TON `WalletContractV5R1` (W5) — zero contract changes required
-- **Curve:** Twisted Edwards Curve25519 (RFC 8032 / Ed25519, prime-order subgroup $L$)
-- **Zero-TVL Invariant:** The optional Announcement Registry holds **0 TON / 0 Jettons**. User funds reside exclusively in standard `WalletContractV5R1` accounts controlled solely by the recipient.
-- **Reference Implementation & Test Vectors:** [crates/stealth-core](../crates/stealth-core), [test-vectors/obvel-v1-vectors.json](../test-vectors/obvel-v1-vectors.json)
+- **Curve:** Twisted Edwards Curve25519 (RFC 8032 / Ed25519, prime-order subgroup $`L`$)
+- **Zero-TVL Invariant:** Mode A embeds a 38-byte inline announcement directly in TEP-74 `forward_payload` (0 extra tx, 0 shard bottleneck). The optional Mode B Announcement Registry holds at most `0.01 TON` storage rent reserve and `0 Jettons`. User funds reside exclusively in standard `WalletContractV5R1` accounts controlled solely by the recipient.
+- **Reference Implementation & Test Vectors:** [crates/stealth-core](../crates/stealth-core), [contracts/registry.tolk](../contracts/registry.tolk), [test-vectors/obvel-v1-vectors.json](../test-vectors/obvel-v1-vectors.json)
 
 ---
 
@@ -43,7 +43,7 @@ The key words **"MUST"**, **"MUST NOT"**, **"REQUIRED"**, **"SHALL"**, **"SHALL 
 
 ## 4. The Ed25519 Clamping Trap & Raw-Scalar Signing
 
-Standard RFC 8032 Ed25519 expands a 32-byte seed via SHA-512 and applies bit-clamping to produce scalar $a$. Additive key blinding ($`a_{\text{stealth}} = (s_{\text{spend}} + t) \bmod L`$) produces a uniform scalar modulo $L$ that is **not** bit-clamped and has no seed pre-image.
+Standard RFC 8032 Ed25519 expands a 32-byte seed via SHA-512 and applies bit-clamping to produce scalar $`a`$. Additive key blinding ($`a_{\text{stealth}} = (s_{\text{spend}} + t) \bmod L`$) produces a uniform scalar modulo $`L`$ that is **not** bit-clamped and has no seed pre-image.
 
 Crucially, RFC 8032 verification — and TON TVM's `CHKSIGNU` opcode — **never checks seed clamping**. It verifies only:
 
@@ -75,13 +75,13 @@ The resulting 64-byte signature $`(R \parallel S)`$ passes strict RFC 8032 verif
   - `DOMAIN_NONCE        = "TON-STEALTH-V1-NONCE"` (20 bytes)
 
 ### 5.2 Public Key & Point Validation (MUST)
-Every 32-byte compressed Ed25519 point $P$ accepted as `P_spend`, `P_view`, `R_eph`, or `P_stealth` **MUST** satisfy:
+Every 32-byte compressed Ed25519 point $`P`$ accepted as `P_spend`, `P_view`, `R_eph`, or `P_stealth` **MUST** satisfy:
 1. Canonical Ed25519 decompression (`P.compress() == bytes`, rejecting $`y \ge 2^{255}-19`$ and non-canonical zero sign bits),
 2. Non-small-order ($`[8]P \neq \mathcal{O}`$, rejecting the identity point as required by TVM Global Version 14),
 3. Strictly torsion-free ($`[L]P = \mathcal{O}`$), blocking small-subgroup key-recovery attacks on ECDH.
 
 ### 5.3 Master Keys & Stealth Meta-Address
-Given a 32-byte CSPRNG master seed $\sigma$:
+Given a 32-byte CSPRNG master seed $`\sigma`$:
 - Spend scalar: $`s_{\text{spend}} = \operatorname{SHA-512}(\texttt{DOMAIN\_MASTER\_SPEND} \parallel \sigma) \bmod L`$ (reject if $`0`$)
 - View scalar: $`s_{\text{view}} = \operatorname{SHA-512}(\texttt{DOMAIN\_MASTER\_VIEW} \parallel \sigma) \bmod L`$ (reject if $`0`$)
 - Public keys: $`P_{\text{spend}} = s_{\text{spend}} \cdot G`$, $`P_{\text{view}} = s_{\text{view}} \cdot G`$
@@ -95,7 +95,7 @@ Total decoded payload length **MUST** equal exactly 64 bytes (86 base64url chara
 ### 5.4 Sender Derivation Algorithm
 Given recipient `StealthMetaAddress` $`(P_{\text{spend}}, P_{\text{view}})`$ and `network` (`Mainnet` or `Testnet`):
 1. Validate $`P_{\text{spend}}, P_{\text{view}}`$ per §5.2.
-2. Sample uniform 64 random bytes from a CSPRNG, reduce wide mod $L$ to $`r \in [1, L-1]`$ (retry if $`r = 0`$), compute $`R_{\text{eph}} = r \cdot G`$.
+2. Sample uniform 64 random bytes from a CSPRNG, reduce wide mod $`L`$ to $`r \in [1, L-1]`$ (retry if $`r = 0`$), compute $`R_{\text{eph}} = r \cdot G`$.
 3. Compute shared point $`S = r \cdot P_{\text{view}}`$.
 4. Compute domain-separated 64-byte shared secret binding all public keys (preventing key-substitution attacks):
    $`\text{ss} = \operatorname{SHA-512}(\texttt{DOMAIN\_ECDH} \parallel S \parallel R_{\text{eph}} \parallel P_{\text{spend}} \parallel P_{\text{view}})`$.
@@ -131,14 +131,33 @@ Using **only** $`(P_{\text{spend}}, P_{\text{view}}, s_{\text{view}})`$ (cannot 
   `split_depth:1 (=0) || special:1 (=0) || code:1 (=1) || data:1 (=1) || library:1 (=0)`
 - **Account Hash:** TVM Cell Representation Hash (SHA-256) of `StateInit`.
 
-### 6.2 On-Chain Announcement TL-B Wire Format
+### 6.2 Announcement Transport Modes (Mode A Inline + Mode B Registry)
+
+To avoid a single-contract hot-shard bottleneck on TON while preserving universal wallet compatibility, this TEP defines two canonical announcement transports sharing the exact same scheme identifier (`scheme_id = 1`):
+
+#### Mode A — Inline TEP-74 `forward_payload` / TON Transfer Body (RECOMMENDED)
+
+For TEP-74 Jetton transfers (`transfer_notification#7362d09c`) and native TON transfers where the sender's wallet can attach a binary payload, the sender embeds a **38-byte (304-bit)** inline header directly in `forward_payload` (or message body). Because the receiving transfer already targets the stealth W5 account, `stealth_addr_hash` is omitted — requiring **0 extra transactions** and **0 central registry shard contention**:
+
+```tlb
+stealth_inline_payload#53544549
+    scheme_id:uint8          // 1 = Ed25519 + WalletContractV5R1
+    view_tag:uint8           // ss[0]
+    ephemeral_pubkey:uint256 // Compressed Ed25519 point R_eph
+    = ForwardPayload;        // 304 bits (38 bytes); trailing memo bits OPTIONAL
+```
+
+#### Mode B — Optional Zero-TVL Announcement Registry (Fallback)
+
+For senders paying from legacy wallets/exchanges that cannot attach binary `forward_payload` cells (or when batching via TON Connect), the sender emits an `AnnounceStealth` message to a stateless zero-TVL registry contract (reference implementations: [`contracts/registry.tolk`](../contracts/registry.tolk) `215 B` BoC / `5,802` gas, and [`contracts/registry.tact`](../contracts/registry.tact) `400 B` BoC):
+
 ```tlb
 announce_stealth#53544541
     scheme_id:uint8
     view_tag:uint8
     ephemeral_pubkey:uint256
     stealth_addr_hash:uint256
-    metadata:^Cell // <= 512 bits inline slice, 0 child refs
+    metadata:Slice           // <= 384 bits inline slice, 0 child refs (592 + 384 = 976 <= 1023 bits)
     = InternalMsgBody;
 
 stealth_announcement_event#53544542
@@ -147,10 +166,10 @@ stealth_announcement_event#53544542
     ephemeral_pubkey:uint256
     stealth_addr_hash:uint256
     timestamp:uint32
-    metadata:Slice // <= 512 bits, 0 refs
+    metadata:Slice           // <= 384 bits, 0 refs
     = ExternalOutMsgBody;
 ```
-`scheme_id = 1` identifies Obvel Ed25519 + `WalletContractV5R1`.
+`scheme_id = 1` identifies Obvel Ed25519 + `WalletContractV5R1`. Registry contracts **MUST** bound `metadata` to `<= 384 bits` and `0` refs (preventing TVM Cell Overflow `exitCode 8`) and reserve at most `0.01 TON` storage rent before refunding all excess value to `sender()`.
 
 ### 6.3 Compact Binary Scanner Wire Format (65 bytes/record)
 Indexers serving historical announcements to WASM/mobile clients **SHOULD** expose packed binary streams of contiguous 65-byte records:

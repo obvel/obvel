@@ -8,6 +8,7 @@ contracts/node_modules
 contracts/package-lock.json
 contracts/build/*
 !contracts/build/registry_StealthAnnouncementRegistry.code.boc
+!contracts/build/registry_tolk.code.boc
 miniapp/node_modules
 miniapp/dist
 miniapp/src/wasm

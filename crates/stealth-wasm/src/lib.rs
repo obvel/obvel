@@ -1,10 +1,11 @@
 use curve25519_dalek::scalar::Scalar;
 use serde::{Deserialize, Serialize};
 use stealth_core::{
-    combine_shares, create_payment_receipt, derive_stealth_payment_deterministic,
-    generate_stealth_payment, sign_message_hash, split_secret, verify_payment_receipt,
-    verify_signature_strict, Announcement, Network, PreparedScanner, ScamBloomFilter,
-    StealthKeyPair, StealthMetaAddress, StealthSigningKey,
+    combine_shares, create_payment_receipt, decode_inline_payload,
+    derive_stealth_payment_deterministic, encode_inline_payload, generate_stealth_payment,
+    sign_message_hash, split_secret, verify_payment_receipt, verify_signature_strict, Announcement,
+    Network, PreparedScanner, ScamBloomFilter, StealthKeyPair, StealthMetaAddress,
+    StealthSigningKey,
 };
 use wasm_bindgen::prelude::*;
 use zeroize::Zeroize;
@@ -485,4 +486,32 @@ pub fn verify_receipt(encoded_receipt: &str) -> Result<JsValue, JsValue> {
     let receipt = verify_payment_receipt(encoded_receipt)
         .map_err(|e| JsValue::from_str(&e.to_string()))?;
     serde_wasm_bindgen::to_value(&receipt).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// Encodes a 38-byte Mode A inline stealth announcement (`0x53544549 || 0x01 || view_tag || R_eph`)
+/// suitable for TEP-74 `forward_payload` or TON transfer bodies (zero extra registry tx).
+#[wasm_bindgen]
+pub fn encode_inline_stealth_payload(
+    ephemeral_pubkey_hex: &str,
+    view_tag: u8,
+) -> Result<Vec<u8>, JsValue> {
+    let eph = decode_32(ephemeral_pubkey_hex)?;
+    Ok(encode_inline_payload(&eph, view_tag).to_vec())
+}
+
+/// Decodes a Mode A inline stealth payload into `{ ephemeral_pubkey_hex, view_tag }`.
+#[wasm_bindgen]
+pub fn decode_inline_stealth_payload(payload_bytes: &[u8]) -> Result<JsValue, JsValue> {
+    let ann =
+        decode_inline_payload(payload_bytes).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    #[derive(Serialize)]
+    struct InlineDecoded {
+        ephemeral_pubkey_hex: String,
+        view_tag: u8,
+    }
+    let out = InlineDecoded {
+        ephemeral_pubkey_hex: hex::encode(ann.ephemeral_pubkey),
+        view_tag: ann.view_tag,
+    };
+    serde_wasm_bindgen::to_value(&out).map_err(|e| JsValue::from_str(&e.to_string()))
 }

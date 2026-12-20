@@ -1,0 +1,21 @@
+{
+  "network": "TON Testnet",
+  "executedAt": "2026-12-20T11:09:15.620Z",
+  "mode": "Mode A Inline TEP-74 forward_payload (0x53544549) + Gasless W5 Relayer (0x73696e74)",
+  "jettonWalletCodeHash": "74BB0E9B4DFF546DEC1243062454D048CEB1D35DFFFB316245205386E302A65B",
+  "stealthW5Address": "0QCxCvctnQomY1VebMYBc_WiwDS0Gd4neHnWVTUIVJ_zcpP7",
+  "stealthJettonWallet": "kQDANxg3re9Gx7vqxN7qswLc-fUPWP3SDEBWC1DEGApUk0x0",
+  "finalDestination": "0QBfFXijFkiZ4MGLZcheR-tI-QcnZpSnOid8s8CHxsWEOlDc",
+  "finalDestinationJettonWallet": "kQBVCE_OzmnCX0i75mmWwDAWJCmJdy4DCH3lTlguobgjFMMV",
+  "relayerAddress": "0QCFvnMlfVjfbdG4PEwvOEx2MBRIPiWJB-qLpgfInt_rVEOB",
+  "preGaslessW5Status": "uninit",
+  "preGaslessW5BalanceNano": "1",
+  "postGaslessW5Status": "active",
+  "mintedMicroUnits": "100000000",
+  "receivedNetMicroUnits": "99000000",
+  "relayerCommissionMicroUnits": "1000000",
+  "transactions": {
+    "modeAInlineTransferNotification": "d5d0fffef52ab30101ec664c511b3e3bd66e3185b53e6be4e60962549cce38cf",
+    "gaslessW5DeployAndJettonSpend": "e6a88e3a14dd23f0a7725d8c55528256a6425f56b3c5181e3496940f4093d201"
+  }
+}

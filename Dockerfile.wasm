@@ -1,0 +1,24 @@
+# Reproducible WASM build for Obvel (`stealth-wasm`)
+# Usage:
+#   docker build -f Dockerfile.wasm --output type=local,dest=./dist-wasm .
+# Verify bit-for-bit determinism by comparing `SHA256SUMS` across two independent builds.
+
+FROM rust:1.85-bookworm AS builder
+
+RUN rustup target add wasm32-unknown-unknown \
+    && cargo install --locked wasm-pack --version 0.13.1
+
+WORKDIR /src
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY crates ./crates
+
+# Normalize build paths for deterministic WASM output
+ENV RUSTFLAGS="--remap-path-prefix=/src=/obvel --remap-path-prefix=/usr/local/cargo=/cargo"
+ENV SOURCE_DATE_EPOCH=1700000000
+
+RUN wasm-pack build crates/stealth-wasm --target nodejs --release --out-dir /out/node \
+    && wasm-pack build crates/stealth-wasm --target web --release --out-dir /out/web \
+    && cd /out && sha256sum node/stealth_wasm_bg.wasm web/stealth_wasm_bg.wasm > SHA256SUMS
+
+FROM scratch AS export
+COPY --from=builder /out /

@@ -36,7 +36,23 @@ export interface VerifiedReceipt {
 }
 
 export declare const COMPACT_RECORD_BYTES: 65;
+export declare const INLINE_STEALTH_OPCODE: 0x53544549;
+export declare const INLINE_STEALTH_BYTES: 38;
+export declare const PROTOCOL_SCHEME_ID: 1;
 
+export interface InlineStealthAnnouncement {
+  scheme_id: number;
+  view_tag: number;
+  ephemeral_pubkey_hex: string;
+}
+
+export declare function encodeInlineStealthPayload(
+  ephemeralPubkeyHex: string,
+  viewTag: number
+): Uint8Array;
+export declare function decodeInlineStealthPayload(
+  bytes: Uint8Array | ArrayLike<number>
+): InlineStealthAnnouncement | null;
 export declare function packAnnouncementsCompact(items: AnnouncementInput[]): Uint8Array;
 
 export declare class ObvelSession {

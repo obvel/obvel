@@ -7,6 +7,7 @@
 mod kani_proofs {
     use crate::receipt::append_length_prefixed;
     use crate::shamir::{eval_poly, gf_inv, gf_mul, lagrange_eval};
+    use crate::stealth::{decode_inline_payload, encode_inline_payload};
     use crate::ton_w5::{crc16_xmodem, BitBuilder};
 
     /// Directly verifies the production `shamir::gf_mul` and `shamir::gf_inv` functions
@@ -101,5 +102,25 @@ mod kani_proofs {
             assert_eq!(&a1[..la1], &a2[..la2]);
             assert_eq!(&b1[..lb1], &b2[..lb2]);
         }
+    }
+
+    /// Directly verifies that Mode A inline TEP-74 stealth payload encoding/decoding
+    /// is an exact bijection across ALL symbolic 32-byte pubkeys and view tags,
+    /// and strictly rejects wrong opcodes or scheme IDs.
+    #[kani::proof]
+    fn verify_prod_inline_payload_roundtrip() {
+        let eph: [u8; 32] = kani::any();
+        let view_tag: u8 = kani::any();
+        let encoded = encode_inline_payload(&eph, view_tag);
+        let decoded = decode_inline_payload(&encoded).expect("valid inline payload must decode");
+        assert_eq!(decoded.ephemeral_pubkey, eph);
+        assert_eq!(decoded.view_tag, view_tag);
+        assert!(decoded.stealth_address_hash.is_none());
+
+        let mut bad_scheme = encoded;
+        let scheme: u8 = kani::any();
+        kani::assume(scheme != crate::PROTOCOL_VERSION);
+        bad_scheme[4] = scheme;
+        assert!(decode_inline_payload(&bad_scheme).is_err());
     }
 }

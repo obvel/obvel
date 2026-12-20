@@ -17,6 +17,52 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const COMPACT_RECORD_BYTES = 65;
+export const INLINE_STEALTH_OPCODE = 0x53544549; // "STEI" — Mode A inline TEP-74 / TON transfer payload
+export const INLINE_STEALTH_BYTES = 38;          // op(4) || scheme(1) || view_tag(1) || R_eph(32)
+export const PROTOCOL_SCHEME_ID = 1;
+
+function bytesToHex(bytes) {
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    out += bytes[i].toString(16).padStart(2, '0');
+  }
+  return out;
+}
+
+/**
+ * Encodes a 38-byte Mode A inline stealth payload (`0x53544549 || 0x01 || view_tag || R_eph`)
+ * for embedding directly inside a TEP-74 `forward_payload` or native TON transfer body
+ * (zero extra registry transaction, zero shard bottleneck).
+ */
+export function encodeInlineStealthPayload(ephemeralPubkeyHex, viewTag) {
+  const eph = hexToBytes(ephemeralPubkeyHex);
+  if (eph.length !== 32) throw new Error('ephemeralPubkeyHex must be 32 bytes');
+  const out = new Uint8Array(INLINE_STEALTH_BYTES);
+  out[0] = (INLINE_STEALTH_OPCODE >>> 24) & 0xff;
+  out[1] = (INLINE_STEALTH_OPCODE >>> 16) & 0xff;
+  out[2] = (INLINE_STEALTH_OPCODE >>> 8) & 0xff;
+  out[3] = INLINE_STEALTH_OPCODE & 0xff;
+  out[4] = PROTOCOL_SCHEME_ID;
+  out[5] = viewTag & 0xff;
+  out.set(eph, 6);
+  return out;
+}
+
+/**
+ * Decodes a Mode A inline stealth payload (tolerating optional trailing memo bytes).
+ * Returns `{ scheme_id, view_tag, ephemeral_pubkey_hex }` or `null` if not an Obvel inline payload.
+ */
+export function decodeInlineStealthPayload(bytes) {
+  const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  if (buf.length < INLINE_STEALTH_BYTES) return null;
+  const op = ((buf[0] << 24) | (buf[1] << 16) | (buf[2] << 8) | buf[3]) >>> 0;
+  if (op !== INLINE_STEALTH_OPCODE || buf[4] !== PROTOCOL_SCHEME_ID) return null;
+  return {
+    scheme_id: buf[4],
+    view_tag: buf[5],
+    ephemeral_pubkey_hex: bytesToHex(buf.subarray(6, 38)),
+  };
+}
 
 function hexToBytes(hex) {
   const clean = hex.startsWith('0x') ? hex.slice(2) : hex;

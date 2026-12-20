@@ -378,6 +378,34 @@ fn bloom_filter_roundtrip_and_zero_false_negatives() {
     assert!(!restored.might_contain("0:1111111111111111111111111111111111111111111111111111111111111111"));
 }
 
+#[test]
+fn inline_tep74_stealth_payload_roundtrip_and_scan() {
+    let kp = StealthKeyPair::from_master_seed(&[0x77u8; 32]).unwrap();
+    let meta = kp.meta_address();
+    let pay = generate_stealth_payment(&meta, Network::Testnet).unwrap();
+
+    let payload = stealth_core::encode_inline_payload(&pay.ephemeral_pubkey, pay.view_tag);
+    assert_eq!(payload.len(), stealth_core::INLINE_PAYLOAD_LEN);
+    assert_eq!(&payload[0..4], &stealth_core::INLINE_PAYLOAD_OPCODE.to_be_bytes());
+    assert_eq!(payload[4], stealth_core::PROTOCOL_VERSION);
+
+    // Optional trailing encrypted memo bytes must be tolerated cleanly
+    let mut with_memo = payload.to_vec();
+    with_memo.extend_from_slice(b"invoice-42");
+
+    let decoded = stealth_core::decode_inline_payload(&with_memo).expect("decode inline payload");
+    let matched = scan_announcement(&meta, kp.view_scalar(), &decoded, Network::Testnet)
+        .unwrap()
+        .expect("recipient must discover inline TEP-74 stealth payment");
+    assert_eq!(matched.address, pay.address);
+
+    // Wrong opcode or truncated payload must fail
+    assert!(stealth_core::decode_inline_payload(&payload[..37]).is_err());
+    let mut bad_op = payload;
+    bad_op[0] ^= 0xff;
+    assert!(stealth_core::decode_inline_payload(&bad_op).is_err());
+}
+
 proptest! {
     #[test]
     fn prop_any_seed_and_ephemeral_produces_verifiable_stealth_signature(

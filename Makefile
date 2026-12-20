@@ -1,29 +1,33 @@
-.PHONY: test wasm verify vectors sdk privacy bench build all
+.PHONY: setup wasm test verify formal example build clean
 
-test:
-	cargo clippy --workspace --all-targets -- -D warnings
-	cargo test --workspace
+setup:
+	npm --prefix verify-ton ci
+	npm --prefix miniapp ci
 
 wasm:
 	wasm-pack build crates/stealth-wasm --target nodejs --release --out-dir ../../verify-ton/wasm-pkg
 	wasm-pack build crates/stealth-wasm --target web --release --out-dir ../../miniapp/src/wasm
 
-verify: wasm
-	cd verify-ton && node verify.mjs && node tvm-sandbox.mjs
+test:
+	cargo clippy --workspace --all-targets -- -D warnings
+	cargo test --workspace
 
-vectors: wasm
+verify: test wasm
+	node verify-ton/verify.mjs
+	node verify-ton/tvm-sandbox.mjs
+	node verify-ton/adversarial-security.mjs
+	node contracts/test-registry.mjs
+	node scripts/testnet-jetton-e2e.mjs --sandbox
 	python3 test-vectors/generate_and_verify.py
-
-sdk: wasm
-	node sdk/typescript/examples/wallet-integration.mjs
-
-privacy: wasm
+	node examples/quickstart/index.mjs
 	node eval/privacy-eval.mjs
 
-bench: wasm
-	node benchmarks/bench-wasm.mjs --label local
+formal:
+	lean formal/lean/ObvelProtocol.lean
+	cargo kani --package stealth-core
+
+example:
+	node examples/quickstart/index.mjs
 
 build: wasm
-	cd miniapp && npm run build
-
-all: test verify vectors sdk privacy build
+	npm --prefix miniapp run build

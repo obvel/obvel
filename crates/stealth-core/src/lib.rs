@@ -55,9 +55,10 @@ pub use keys::{StealthKeyPair, StealthMetaAddress};
 pub use receipt::{create_payment_receipt, verify_payment_receipt, PaymentReceipt, RECEIPT_PREFIX};
 pub use shamir::{combine_shares, split_secret};
 pub use stealth::{
-    derive_stealth_payment_deterministic, generate_stealth_payment, scan_announcement,
-    sign_message_hash, verify_signature_strict, Announcement, CompactScanMatch, PreparedScanner,
-    ScannedPayment, StealthPayment, StealthSigningKey, COMPACT_ANNOUNCEMENT_LEN,
+    decode_inline_payload, derive_stealth_payment_deterministic, encode_inline_payload,
+    generate_stealth_payment, scan_announcement, sign_message_hash, verify_signature_strict,
+    Announcement, CompactScanMatch, PreparedScanner, ScannedPayment, StealthPayment,
+    StealthSigningKey, COMPACT_ANNOUNCEMENT_LEN, INLINE_PAYLOAD_LEN, INLINE_PAYLOAD_OPCODE,
 };
 pub use ton_w5::{
     derive_w5_address, derive_w5_address_with_wallet_id, format_user_friendly_address, Network,

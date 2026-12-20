@@ -22,6 +22,43 @@ use crate::{
 /// `ephemeral_pubkey (32) || view_tag (1) || stealth_address_hash (32) = 65 bytes`.
 pub const COMPACT_ANNOUNCEMENT_LEN: usize = 65;
 
+/// Mode A inline stealth announcement opcode (`"STEI"` = 0x53544549) for TEP-74 `forward_payload`
+/// or native TON transfer bodies (zero extra registry transaction, zero shard bottleneck).
+/// Wire layout (38 bytes = 304 bits):
+///   `op:u32_be (0x53544549) || scheme_id:u8 (1) || view_tag:u8 || ephemeral_pubkey:32B`
+pub const INLINE_PAYLOAD_OPCODE: u32 = 0x53544549;
+pub const INLINE_PAYLOAD_LEN: usize = 38;
+
+/// Encodes a Mode A inline stealth payload (`0x53544549 || scheme_id=1 || view_tag || R_eph`).
+pub fn encode_inline_payload(ephemeral_pubkey: &[u8; 32], view_tag: u8) -> [u8; INLINE_PAYLOAD_LEN] {
+    let mut out = [0u8; INLINE_PAYLOAD_LEN];
+    out[0..4].copy_from_slice(&INLINE_PAYLOAD_OPCODE.to_be_bytes());
+    out[4] = crate::PROTOCOL_VERSION;
+    out[5] = view_tag;
+    out[6..38].copy_from_slice(ephemeral_pubkey);
+    out
+}
+
+/// Decodes a Mode A inline stealth payload (from a TEP-74 `forward_payload` or TON transfer body).
+/// Allows optional trailing encrypted memo bytes after the 38-byte header.
+pub fn decode_inline_payload(bytes: &[u8]) -> Result<Announcement, StealthError> {
+    if bytes.len() < INLINE_PAYLOAD_LEN {
+        return Err(StealthError::InvalidPublicKey);
+    }
+    let op = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    if op != INLINE_PAYLOAD_OPCODE || bytes[4] != crate::PROTOCOL_VERSION {
+        return Err(StealthError::InvalidPublicKey);
+    }
+    let view_tag = bytes[5];
+    let mut ephemeral_pubkey = [0u8; 32];
+    ephemeral_pubkey.copy_from_slice(&bytes[6..38]);
+    Ok(Announcement {
+        ephemeral_pubkey,
+        view_tag,
+        stealth_address_hash: None,
+    })
+}
+
 /// Public announcement emitted on-chain (or in transfer payload) so the recipient can discover the payment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Announcement {

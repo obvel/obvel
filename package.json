@@ -1,0 +1,20 @@
+{
+  "name": "obvel",
+  "version": "0.1.0-alpha",
+  "private": true,
+  "description": "Non-custodial Ed25519 Stealth Addresses for TON Wallet V5R1 (W5)",
+  "type": "module",
+  "scripts": {
+    "setup": "npm --prefix verify-ton ci && npm --prefix miniapp ci",
+    "build:wasm": "wasm-pack build crates/stealth-wasm --target nodejs --release --out-dir ../../verify-ton/wasm-pkg && wasm-pack build crates/stealth-wasm --target web --release --out-dir ../../miniapp/src/wasm",
+    "build:miniapp": "npm --prefix miniapp run build",
+    "test:rust": "cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace",
+    "test:ton": "node verify-ton/verify.mjs && node verify-ton/tvm-sandbox.mjs && node verify-ton/adversarial-security.mjs",
+    "test:contracts": "node contracts/test-registry.mjs",
+    "test:jetton": "node scripts/testnet-jetton-e2e.mjs --sandbox",
+    "test:vectors": "python3 test-vectors/generate_and_verify.py",
+    "test:formal": "lean formal/lean/ObvelProtocol.lean && cargo kani --package stealth-core",
+    "example": "node examples/quickstart/index.mjs",
+    "verify": "npm run test:rust && npm run test:ton && npm run test:contracts && npm run test:jetton && npm run test:vectors && npm run example"
+  }
+}
