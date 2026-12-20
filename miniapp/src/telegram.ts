@@ -54,6 +54,12 @@ declare global {
 }
 
 const ephemeralMemoryVault = new Map<string, string>();
+let nativeSecureStorageUnsupported = false;
+
+function isUnsupportedStorageError(err: unknown): boolean {
+  const msg = String(err ?? '').toUpperCase();
+  return msg.includes('UNSUPPORTED') || msg.includes('NOT_SUPPORTED');
+}
 
 export function isInsideTelegram(): boolean {
   const wa = window.Telegram?.WebApp;
@@ -61,7 +67,14 @@ export function isInsideTelegram(): boolean {
 }
 
 export function canUseNativeSecureStorage(): boolean {
+  if (nativeSecureStorageUnsupported) return false;
   const wa = window.Telegram?.WebApp;
+  const platform = (wa?.platform ?? '').toLowerCase();
+  // Telegram Desktop and Web clients expose the SecureStorage stub in Bot API >= 9.0
+  // but return UNSUPPORTED at runtime; route them straight to the AES-256-GCM IndexedDB vault.
+  if (platform === 'tdesktop' || platform === 'web' || platform === 'weba' || platform === 'webk') {
+    return false;
+  }
   return Boolean(isInsideTelegram() && wa?.isVersionAtLeast?.('9.0') && wa?.SecureStorage);
 }
 
@@ -138,7 +151,7 @@ export type SecureReadResult =
 export async function secureGet(key: string): Promise<SecureReadResult> {
   if (canUseNativeSecureStorage()) {
     const ss = window.Telegram!.WebApp!.SecureStorage!;
-    return new Promise((resolve) => {
+    const nativeResult = await new Promise<SecureReadResult | 'FALLBACK_UNSUPPORTED'>((resolve) => {
       const timer = setTimeout(
         () =>
           resolve({
@@ -151,6 +164,11 @@ export async function secureGet(key: string): Promise<SecureReadResult> {
         ss.getItem(key, (err, val) => {
           clearTimeout(timer);
           if (err) {
+            if (isUnsupportedStorageError(err)) {
+              nativeSecureStorageUnsupported = true;
+              resolve('FALLBACK_UNSUPPORTED');
+              return;
+            }
             resolve({ status: 'error', reason: `Device Keychain error: ${String(err)}` });
             return;
           }
@@ -167,12 +185,20 @@ export async function secureGet(key: string): Promise<SecureReadResult> {
         });
       } catch (e) {
         clearTimeout(timer);
+        if (isUnsupportedStorageError(e)) {
+          nativeSecureStorageUnsupported = true;
+          resolve('FALLBACK_UNSUPPORTED');
+          return;
+        }
         resolve({
           status: 'error',
           reason: `Device Keychain exception: ${e instanceof Error ? e.message : String(e)}`,
         });
       }
     });
+    if (nativeResult !== 'FALLBACK_UNSUPPORTED') {
+      return nativeResult;
+    }
   }
   if (isEncryptedVaultAvailable()) {
     const idbRes = await encryptedVaultGet(key);
@@ -210,19 +236,29 @@ export async function secureSet(key: string, value: string): Promise<void> {
   }
   if (canUseNativeSecureStorage()) {
     const ss = window.Telegram!.WebApp!.SecureStorage!;
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(() => resolve(), 600);
+    const savedNatively = await new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => resolve(true), 600);
       try {
-        ss.setItem(key, value, () => {
+        ss.setItem(key, value, (err) => {
           clearTimeout(timer);
-          resolve();
+          if (err && isUnsupportedStorageError(err)) {
+            nativeSecureStorageUnsupported = true;
+            resolve(false);
+            return;
+          }
+          resolve(true);
         });
-      } catch {
+      } catch (e) {
         clearTimeout(timer);
-        resolve();
+        if (isUnsupportedStorageError(e)) {
+          nativeSecureStorageUnsupported = true;
+          resolve(false);
+          return;
+        }
+        resolve(true);
       }
     });
-    return;
+    if (savedNatively) return;
   }
   if (isEncryptedVaultAvailable()) {
     await encryptedVaultSet(key, value);
@@ -243,6 +279,10 @@ export function shareInTelegram(text: string, url?: string) {
 
 export function canScanQr(): boolean {
   const wa = window.Telegram?.WebApp;
+  const platform = (wa?.platform ?? '').toLowerCase();
+  if (platform === 'tdesktop' || platform === 'macos' || platform === 'web' || platform === 'weba' || platform === 'webk') {
+    return false;
+  }
   return Boolean(isInsideTelegram() && typeof wa?.showScanQrPopup === 'function');
 }
 
