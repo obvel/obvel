@@ -196,7 +196,7 @@ export function createWorkerHandler({
 
     const update = await readJsonLimited(request);
     const appUrl = String(env.OBVEL_APP_URL ?? 'https://obvel.xyz').replace(/\/+$/, '');
-    const botUsername = String(env.TELEGRAM_BOT_USERNAME ?? 'obvel_bot').replace(/^@/, '');
+    const botUsername = String(env.TELEGRAM_BOT_USERNAME ?? 'obvelxyz_bot').replace(/^@/, '');
     const tonapiKey = String(env.TONAPI_KEY ?? '').trim();
 
     const tgApi = async (method, payload) => {

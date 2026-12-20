@@ -32,7 +32,7 @@ if (isMain) {
     process.exit(1);
   }
   const appUrl = (process.env.OBVEL_APP_URL ?? 'https://obvel.xyz').replace(/\/+$/, '');
-  const botUsername = (process.env.TELEGRAM_BOT_USERNAME ?? 'obvel_bot').replace(/^@/, '');
+  const botUsername = (process.env.TELEGRAM_BOT_USERNAME ?? 'obvelxyz_bot').replace(/^@/, '');
   const dataFile = process.env.OBVEL_BOT_USERS_FILE ?? path.join(__dirname, 'users.json');
 
   const sdk = await ObvelSDK.loadNode();

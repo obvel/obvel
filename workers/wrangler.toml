@@ -16,7 +16,7 @@ new_sqlite_classes = ["ObvelState"]
 [vars]
 OBVEL_NETWORK = "mainnet"
 OBVEL_APP_URL = "https://obvel.xyz"
-TELEGRAM_BOT_USERNAME = "obvel_bot"
+TELEGRAM_BOT_USERNAME = "obvelxyz_bot"
 RELAYER_MIN_COMMISSION_MICRO = "350000"
 RELAYER_FEE_BPS = "15"
 MAX_DAILY_SPONSOR_TON = "2"

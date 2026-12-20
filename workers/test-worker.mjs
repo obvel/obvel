@@ -172,7 +172,7 @@ async function run() {
     OBVEL_STATE: createMockDurableObjectNamespace(),
     OBVEL_NETWORK: 'mainnet',
     OBVEL_APP_URL: 'https://obvel.xyz',
-    TELEGRAM_BOT_USERNAME: 'obvel_bot',
+    TELEGRAM_BOT_USERNAME: 'obvelxyz_bot',
     RELAYER_SEED_HEX: sponsorSeedHex,
     RELAYER_FEE_RECIPIENT: coldFeeAddress.toString({ testOnly: false, bounceable: false }),
     RELAYER_MIN_COMMISSION_MICRO: '350000',

@@ -11,7 +11,7 @@
 
 **Obvel** generates fresh one-time **TON `WalletContractV5R1` (W5)** stealth addresses for every incoming payment — non-custodial, zero pooled TVL, inline TEP-74 `forward_payload` announcements, and gasless Jetton withdrawals.
 
-Live App: **https://obvel.xyz** · [Draft TEP](docs/TEP-stealth-addresses.md) · [Proofs & Testnet TXs](docs/EVIDENCE.md) · [Security](SECURITY.md)
+Live App: **https://obvel.xyz** · Telegram: **[@obvelxyz_bot](https://t.me/obvelxyz_bot/app)** · [Draft TEP](docs/TEP-stealth-addresses.md) · [Proofs & Testnet TXs](docs/EVIDENCE.md) · [Security](SECURITY.md)
 
 > `v0.1.0-alpha` — pre-audit software. Testnet verified; do not route Mainnet funds you cannot afford to lose.
 

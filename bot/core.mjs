@@ -58,7 +58,7 @@ export async function buildInlineResults({
   checkBloomFn,
   fetchLiveScamFn,
   appUrl = 'https://obvel.xyz',
-  botUsername = 'obvel_bot',
+  botUsername = 'obvelxyz_bot',
 }) {
   const q = (query ?? '').trim();
 
