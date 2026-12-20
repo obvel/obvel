@@ -425,7 +425,8 @@ export default function App() {
             if (payNet === 'testnet') setIsTestnet(true);
             else if (payNet === 'mainnet') setIsTestnet(false);
             setSendMeta(payMeta);
-            if (payAsset === 'ton' || payAsset === 'usdt') setSendAsset(payAsset);
+            if (payAsset === 'ton' || payAsset === 'gram') setSendAsset('ton');
+            else if (payAsset === 'usdt') setSendAsset('usdt');
             if (payAmt) setSendAmount(payAmt);
             setTab('send');
           } else if (tabParam === 'check' || checkParam) {
@@ -743,7 +744,7 @@ export default function App() {
 
     const nano = parseDecimalUnits(sendAmount, 9);
     if (!nano || nano < 20_000_000n) {
-      setSendMetaErr('Enter at least 0.02 TON.');
+      setSendMetaErr('Enter at least 0.02 GRAM.');
       haptic('warning');
       return;
     }
@@ -787,7 +788,7 @@ export default function App() {
 
       setSendDone({
         stealthAddress: sendDerived.non_bounceable,
-        amountLabel: `${sendAmount.trim()} TON`,
+        amountLabel: `${sendAmount.trim()} GRAM`,
         isTestnet,
       });
       haptic('success');
@@ -983,7 +984,7 @@ export default function App() {
       b && b.usdtMicro > 0n
         ? b.usdtFormatted
         : b && b.tonNano > 0n
-        ? `${b.tonFormatted} TON`
+        ? `${b.tonFormatted} GRAM`
         : inv.amount || '0';
 
     const rcpt = create_receipt(
@@ -1403,7 +1404,7 @@ export default function App() {
                       setAmount('');
                     }}
                   >
-                    TON
+                    GRAM
                   </button>
                 </div>
 
@@ -1413,7 +1414,7 @@ export default function App() {
                     className="amount-input"
                     type="number"
                     inputMode="decimal"
-                    aria-label={receiveAsset === 'usdt' ? 'Payment amount in USDT' : 'Payment amount in TON'}
+                    aria-label={receiveAsset === 'usdt' ? 'Payment amount in USDT' : 'Payment amount in GRAM'}
                     style={{ width: `${Math.max(1, (amount || '0').length) + 0.12}ch` }}
                     value={amount}
                     onChange={(e) => setAmount(e.target.value)}
@@ -1421,7 +1422,7 @@ export default function App() {
                   />
                   {receiveAsset === 'ton' && (
                     <span className="amount-sign" style={{ fontSize: 22, marginLeft: 4 }}>
-                      TON
+                      GRAM
                     </span>
                   )}
                 </div>
@@ -1438,7 +1439,7 @@ export default function App() {
                           setAmount(v);
                         }}
                       >
-                        {receiveAsset === 'usdt' ? `$${v}` : `${v} TON`}
+                        {receiveAsset === 'usdt' ? `$${v}` : `${v} GRAM`}
                       </button>
                     )
                   )}
@@ -1519,7 +1520,7 @@ export default function App() {
                     const label = amount
                       ? receiveAsset === 'usdt'
                         ? `Pay $${amount} USDT`
-                        : `Pay ${amount} TON`
+                        : `Pay ${amount} GRAM`
                       : 'Private TON payment';
                     shareInTelegram(
                       `${label}${note ? ` — ${note}` : ''}\n${activeInvoice.non_bounceable}`,
@@ -1553,7 +1554,7 @@ export default function App() {
                   lineHeight: 1.45,
                 }}
               >
-                Non-custodial Wallet V5R1 addresses on the TON blockchain — accepts USDT, TON, and any TEP-74 Jetton via TON Connect.
+                Non-custodial Wallet V5R1 addresses on the TON blockchain — accepts USDT, GRAM, and any TEP-74 Jetton via TON Connect.
               </p>
             </section>
           )}
@@ -1595,7 +1596,7 @@ export default function App() {
                       setSendMetaErr(null);
                     }}
                   >
-                    TON
+                    GRAM
                   </button>
                 </div>
               </div>
@@ -1648,7 +1649,7 @@ export default function App() {
                         setSendAmount(v);
                       }}
                     >
-                      {sendAsset === 'usdt' ? `$${v}` : `${v} TON`}
+                      {sendAsset === 'usdt' ? `$${v}` : `${v} GRAM`}
                     </button>
                   )
                 )}
@@ -1659,8 +1660,8 @@ export default function App() {
                   className="field"
                   type="number"
                   inputMode="decimal"
-                  aria-label={sendAsset === 'usdt' ? 'Amount in USDT' : 'Amount in TON'}
-                  placeholder={sendAsset === 'usdt' ? 'USDT amount' : 'TON amount'}
+                  aria-label={sendAsset === 'usdt' ? 'Amount in USDT' : 'Amount in GRAM'}
+                  placeholder={sendAsset === 'usdt' ? 'USDT amount' : 'GRAM amount'}
                   value={sendAmount}
                   onChange={(e) => setSendAmount(e.target.value)}
                 />
@@ -1725,7 +1726,7 @@ export default function App() {
                   ? 'Connect wallet to send'
                   : sendAsset === 'usdt'
                   ? `Send $${sendAmount || '0'} USDT privately`
-                  : `Send ${sendAmount || '0'} TON privately`}
+                  : `Send ${sendAmount || '0'} GRAM privately`}
               </button>
 
               {sendDone && (
@@ -1845,7 +1846,7 @@ export default function App() {
                       </div>
                       <div className="list-row">
                         <span className="list-muted">Balance</span>
-                        <span className="list-val">{checkResult.live.balanceTon} TON</span>
+                        <span className="list-val">{checkResult.live.balanceTon} GRAM</span>
                       </div>
                       <div className="list-row">
                         <span className="list-muted">Account</span>
@@ -1891,14 +1892,14 @@ export default function App() {
                     : totals.otherJettonLabel
                     ? totals.otherJettonLabel
                     : totals.ton > 0
-                    ? `${totals.ton.toFixed(3)} TON`
+                    ? `${totals.ton.toFixed(3)} GRAM`
                     : '$0.00'}
                 </div>
                 <div className="balance-sub">
                   <span>
                     {keys.watchOnly && 'Watch-only · '}
                     {(totals.usdt > 0 || totals.otherJettonLabel) && totals.ton > 0
-                      ? `${totals.ton.toFixed(3)} TON · `
+                      ? `${totals.ton.toFixed(3)} GRAM · `
                       : ''}
                     {isTestnet ? 'Testnet balance' : 'Private balance'}
                   </span>
@@ -2032,10 +2033,10 @@ export default function App() {
                       const topJ = balances[withdrawTarget.non_bounceable]?.jettons[0];
                       if (topJ) {
                         return topJ.gaslessSupported && !isTestnet
-                          ? `No TON needed — network fee is covered automatically from ${topJ.symbol}.`
-                          : `Transfers ${topJ.formatted} ${topJ.symbol} using TON gas on this address.`;
+                          ? `No GRAM needed — network fee is covered automatically from ${topJ.symbol}.`
+                          : `Transfers ${topJ.formatted} ${topJ.symbol} using GRAM gas on this address.`;
                       }
-                      return 'Sweeps the full TON balance to your destination wallet.';
+                      return 'Sweeps the full GRAM balance to your destination wallet.';
                     })()}
                   </p>
                   {withdrawErr && (
@@ -2078,7 +2079,7 @@ export default function App() {
                   </div>
                   <p className="verdict-text">
                     Broadcast to TON for {shortAddr(withdrawDone.destination)}
-                    {withdrawDone.gasless ? ' with zero TON needed for gas.' : '.'}
+                    {withdrawDone.gasless ? ' with zero GRAM needed for gas.' : '.'}
                   </p>
                 </div>
               )}
@@ -2188,7 +2189,7 @@ export default function App() {
                                 ? `$${topJ.formatted}`
                                 : `${topJ.formatted} ${topJ.symbol}`
                               : b && b.tonNano > 0n
-                              ? `${b.tonFormatted} TON`
+                              ? `${b.tonFormatted} GRAM`
                               : 'Waiting'}
                           </div>
                         </div>
@@ -2246,7 +2247,7 @@ export default function App() {
                                 ? `$${topJ.formatted}`
                                 : `${topJ.formatted} ${topJ.symbol}`
                               : b && b.tonNano > 0n
-                              ? `${b.tonFormatted} TON`
+                              ? `${b.tonFormatted} GRAM`
                               : 'Empty'}
                           </span>
                         </div>

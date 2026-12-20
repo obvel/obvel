@@ -30,15 +30,21 @@ assert.ok(directBtnUrl.startsWith('ton://transfer/UQ'));
 assert.ok(directBtnUrl.includes('amount=50000000'));
 console.log('[1/4] Inline USDT invoice derived fresh stealth W5 + exact micro-USDT URI');
 
-// 2. Inline TON invoice (`2.5 ton coffee`) derives fresh W5 + 2500000000 nanoTON
-const tonRes = await buildInlineResults({
+// 2. Inline GRAM invoice (`2.5 gram coffee` and legacy `2.5 ton coffee` alias)
+const gramRes = await buildInlineResults({
+  query: '2.5 gram coffee',
+  userMetaAddress: recipient.metaAddress,
+  sdk,
+});
+assert.match(gramRes[0].title, /2\.5 GRAM/);
+assert.ok(gramRes[0].reply_markup.inline_keyboard[1][0].url.includes('amount=2500000000'));
+const tonAliasRes = await buildInlineResults({
   query: '2.5 ton coffee',
   userMetaAddress: recipient.metaAddress,
   sdk,
 });
-assert.match(tonRes[0].title, /2\.5 TON/);
-assert.ok(tonRes[0].reply_markup.inline_keyboard[1][0].url.includes('amount=2500000000'));
-console.log('[2/4] Inline TON invoice derived fresh stealth W5 + exact nanoTON URI');
+assert.match(tonAliasRes[0].title, /2\.5 GRAM/);
+console.log('[2/4] Inline GRAM invoice (and ton alias) derived fresh stealth W5 + exact nanoGRAM URI');
 
 // 3. Inline scam screening (including Tonviewer URL extraction)
 const scamAddr = 'EQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM9c';

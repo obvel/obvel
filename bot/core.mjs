@@ -119,9 +119,10 @@ export async function buildInlineResults({
     ];
   }
 
-  const m = q.match(/^(\d+(?:[.,]\d+)?)(?:\s+(usdt|ton))?(?:\s+(.+))?$/i);
+  const m = q.match(/^(\d+(?:[.,]\d+)?)(?:\s+(usdt|gram|ton))?(?:\s+(.+))?$/i);
   const amountStr = m ? m[1].replace(',', '.') : '';
-  const asset = m && m[2]?.toLowerCase() === 'ton' ? 'ton' : 'usdt';
+  const unitRaw = m?.[2]?.toLowerCase();
+  const asset = unitRaw === 'gram' || unitRaw === 'ton' ? 'gram' : 'usdt';
   const note = m && m[3] ? m[3].trim().slice(0, 48) : '';
 
   const pay = sdk.deriveStealthPayment(userMetaAddress, 'mainnet');
@@ -145,8 +146,8 @@ export async function buildInlineResults({
   const amountLabel = amountStr
     ? asset === 'usdt'
       ? `$${amountStr} USDT`
-      : `${amountStr} TON`
-    : 'USDT / TON';
+      : `${amountStr} GRAM`
+    : 'USDT / GRAM';
   const obvelPayUrl = `${appUrl}/?pay=${encodeURIComponent(userMetaAddress)}${
     amountStr ? `&amount=${encodeURIComponent(amountStr)}` : ''
   }&asset=${asset}&net=mainnet`;
