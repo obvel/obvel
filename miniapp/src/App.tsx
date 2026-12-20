@@ -1547,12 +1547,13 @@ export default function App() {
               <p
                 style={{
                   textAlign: 'center',
-                  fontSize: 12.5,
+                  fontSize: 12,
                   color: 'var(--ink-faint)',
                   marginTop: 14,
+                  lineHeight: 1.45,
                 }}
               >
-                Accepts USDT, TON, and any TON token or NFT privately.
+                Non-custodial Wallet V5R1 addresses on the TON blockchain — accepts USDT, TON, and any TEP-74 Jetton via TON Connect.
               </p>
             </section>
           )}

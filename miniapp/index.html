@@ -34,7 +34,26 @@
     />
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <main style="max-width:520px;margin:48px auto;padding:24px;color:#f6f8fb;font-family:Inter,-apple-system,sans-serif;line-height:1.55">
+        <h1>Obvel — Private Payments on the TON Blockchain</h1>
+        <p>
+          Obvel is a non-custodial Telegram Mini App and open-source stealth-address protocol built on
+          <strong>The Open Network (TON)</strong>. It derives a fresh one-time
+          <strong>TON Wallet V5R1 (W5)</strong> smart-contract address for every incoming TON, USDT, or
+          TEP-74 Jetton payment so recipients never expose their main wallet balance or full on-chain history.
+        </p>
+        <p>
+          Payments are sent directly through <strong>TON Connect</strong> wallets such as Tonkeeper and
+          settled natively on the TON blockchain using inline TEP-74 <code>forward_payload</code>
+          announcements, a Tolk 1.5 announcement registry contract, and gasless W5 Jetton withdrawals.
+        </p>
+        <p>
+          Telegram Mini App: <a href="https://t.me/obvelxyz_bot/app" style="color:#8ab4f8">@obvelxyz_bot</a> ·
+          Source &amp; Draft TEP: <a href="https://github.com/obvel/obvel" style="color:#8ab4f8">github.com/obvel/obvel</a>
+        </p>
+      </main>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
