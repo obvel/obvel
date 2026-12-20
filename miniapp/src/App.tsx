@@ -23,8 +23,8 @@ import {
   Eye,
   ExternalLink,
   AlertTriangle,
+  ScanLine,
 } from 'lucide-react';
-import { toNano } from '@ton/core';
 import wasmUrl from './wasm/stealth_wasm_bg.wasm?url';
 import initWasm, {
   build_scam_bloom,
@@ -38,14 +38,20 @@ import initWasm, {
   verify_receipt,
 } from './wasm/stealth_wasm.js';
 import {
+  canScanQr,
+  extractScannedTarget,
+  getTelegramStartParam,
   haptic,
   initTelegramEnv,
+  scanQrInTelegram,
   secureGet,
   secureSet,
   shareInTelegram,
 } from './telegram';
 import { fetchLiveAccount, type LiveAccountInfo } from './tonapi';
 import {
+  USDT_MASTER_MAINNET,
+  USDT_MASTER_TESTNET,
   fetchStealthWalletBalances,
   withdrawStealthWallet,
   type StealthBalances,
@@ -53,7 +59,11 @@ import {
 import {
   TESTNET_REGISTRY_ADDRESS,
   buildAnnouncePayloadBase64,
+  buildModeATonPayloadBase64,
+  buildModeAUsdtTransferPayloadBase64,
   fetchLiveRegistryEvents,
+  parseDecimalUnits,
+  resolveSenderUsdtJettonWallet,
 } from './registry';
 import { scanPackedInWorker } from './scannerClient';
 import {
@@ -67,6 +77,7 @@ import {
 
 type Tab = 'receive' | 'send' | 'check' | 'balance';
 type BalanceSubTab = 'payments' | 'burners';
+type Asset = 'usdt' | 'ton';
 
 interface KeyBundle {
   meta_address: string;
@@ -113,6 +124,7 @@ interface VerifiedReceiptPayload {
 const KEYS_STORAGE = 'obvel_ton_stealth_v1_keys';
 const INVOICES_STORAGE = 'obvel_ton_stealth_v1_invoices';
 const BURNERS_STORAGE = 'obvel_ton_stealth_v1_burners';
+const BACKUP_CONFIRMED_STORAGE = 'obvel_backup_confirmed_v1';
 
 function isValidTonAddress(addr: string): boolean {
   const s = addr.trim();
@@ -154,25 +166,36 @@ export default function App() {
   const [bloomBytes, setBloomBytes] = useState<Uint8Array | null>(null);
 
   // Receive
+  const [receiveAsset, setReceiveAsset] = useState<Asset>('usdt');
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
   const [activeInvoice, setActiveInvoice] = useState<SavedInvoice | null>(null);
   const [savedInvoices, setSavedInvoices] = useState<SavedInvoice[]>([]);
   const [qrSvg, setQrSvg] = useState('');
   const [copied, setCopied] = useState<string | null>(null);
-  const [sheen, setSheen] = useState({ mx: '50%', my: '0%' });
+  const [sheen, setSheen] = useState({ mx: '50%', my: '50%' });
 
-  // Send to st:ton:... (2-way private transfer + live Testnet registry announcement)
+  // Send to st:ton:... (Mode A inline USDT/TON on Mainnet & Testnet)
+  const [sendAsset, setSendAsset] = useState<Asset>('usdt');
   const [sendMeta, setSendMeta] = useState('');
-  const [sendAmount, setSendAmount] = useState('0.2');
+  const [sendAmount, setSendAmount] = useState('10');
   const [sendNote, setSendNote] = useState('');
   const [sendDerived, setSendDerived] = useState<StealthPayment | null>(null);
   const [sendMetaErr, setSendMetaErr] = useState<string | null>(null);
   const [sendingPrivate, setSendingPrivate] = useState(false);
   const [sendDone, setSendDone] = useState<{
     stealthAddress: string;
-    amountTon: string;
+    amountLabel: string;
+    isTestnet: boolean;
   } | null>(null);
+  const [qrScanSupported, setQrScanSupported] = useState(false);
+  const [backupConfirmed, setBackupConfirmed] = useState(() => {
+    try {
+      return localStorage.getItem(BACKUP_CONFIRMED_STORAGE) === '1';
+    } catch {
+      return false;
+    }
+  });
 
   // Silent live registry Web Worker scanner
   const [scanningRegistry, setScanningRegistry] = useState(false);
@@ -327,15 +350,30 @@ export default function App() {
         setActiveInvoice(list[0]);
 
         // Support shareable payment links: ?pay=st:ton:...&amount=0.25&net=testnet
+        // Support shareable payment links (?pay=st:ton:...&amount=...&asset=usdt|ton&net=...)
+        // AND Telegram native startapp deep links (start_param = pay_<meta>__<amount>__<asset>)
+        setQrScanSupported(canScanQr());
         try {
           const qs = new URLSearchParams(window.location.search);
-          const payMeta = qs.get('pay')?.trim();
-          const payAmt = qs.get('amount')?.trim();
+          let payMeta = qs.get('pay')?.trim() ?? '';
+          let payAmt = qs.get('amount')?.trim() ?? '';
+          let payAsset = qs.get('asset')?.trim().toLowerCase() ?? '';
           const payNet = qs.get('net')?.trim().toLowerCase();
+
+          const startParam = getTelegramStartParam();
+          if (!payMeta && startParam && startParam.startsWith('pay_')) {
+            const parts = startParam.slice(4).split('__');
+            const rawMeta = parts[0] ?? '';
+            payMeta = rawMeta.startsWith('st:ton:') ? rawMeta : `st:ton:${rawMeta}`;
+            if (parts[1]) payAmt = parts[1];
+            if (parts[2]) payAsset = parts[2].toLowerCase();
+          }
+
           if (payMeta && payMeta.startsWith('st:ton:')) {
-            const useTestnet = payNet !== 'mainnet';
-            setIsTestnet(useTestnet);
+            if (payNet === 'testnet') setIsTestnet(true);
+            else if (payNet === 'mainnet') setIsTestnet(false);
             setSendMeta(payMeta);
+            if (payAsset === 'ton' || payAsset === 'usdt') setSendAsset(payAsset);
             if (payAmt) setSendAmount(payAmt);
             setTab('send');
           } else if (payNet === 'testnet') {
@@ -358,18 +396,40 @@ export default function App() {
     };
   }, [bootNonce]);
 
-  // Render QR code for active private address
+  // Build standard TON transfer URI (including jetton master & exact integer amount when specified)
+  const receiveTransferUri = useMemo(() => {
+    if (!activeInvoice) return '';
+    const params = new URLSearchParams();
+    if (receiveAsset === 'usdt') {
+      const micro = parseDecimalUnits(amount, 6);
+      if (micro) {
+        params.set('jetton', isTestnet ? USDT_MASTER_TESTNET : USDT_MASTER_MAINNET);
+        params.set('amount', micro.toString());
+      }
+    } else {
+      const nano = parseDecimalUnits(amount, 9);
+      if (nano) {
+        params.set('amount', nano.toString());
+      }
+    }
+    if (note.trim()) {
+      params.set('text', note.trim().slice(0, 48));
+    }
+    const q = params.toString();
+    return `ton://transfer/${activeInvoice.non_bounceable}${q ? `?${q}` : ''}`;
+  }, [activeInvoice, receiveAsset, amount, note, isTestnet]);
+
+  // Render QR code for active private payment URI
   useEffect(() => {
-    if (!activeInvoice) return;
-    const uri = `ton://transfer/${activeInvoice.non_bounceable}`;
-    QRCode.toString(uri, {
+    if (!receiveTransferUri) return;
+    QRCode.toString(receiveTransferUri, {
       type: 'svg',
       margin: 0,
       color: { dark: '#07080A', light: '#FFFFFF' },
     })
       .then(setQrSvg)
       .catch(() => setQrSvg(''));
-  }, [activeInvoice]);
+  }, [receiveTransferUri]);
 
   const netInvoices = useMemo(
     () => savedInvoices.filter((i) => i.isTestnet === isTestnet),
@@ -553,20 +613,9 @@ export default function App() {
     [keys, isTestnet, ready]
   );
 
-  // Send 2-message batch via TON Connect: [1] TON payment -> Stealth W5, [2] AnnounceStealth -> Live Testnet Registry
+  // Send Mode A private transfer (USDT via TEP-74 forward_payload OR native TON) on Mainnet & Testnet
   const handleSendPrivately = async () => {
     if (!sendDerived) return;
-    if (!isTestnet) {
-      setSendMetaErr('Switch to Testnet to broadcast to the live v0.1.0-alpha registry.');
-      haptic('warning');
-      return;
-    }
-    const amtNum = Number(sendAmount);
-    if (!Number.isFinite(amtNum) || amtNum < 0.02) {
-      setSendMetaErr('Enter at least 0.02 TON.');
-      haptic('warning');
-      return;
-    }
     if (!connectedAddr) {
       tonConnectUI.openModal();
       return;
@@ -574,39 +623,116 @@ export default function App() {
 
     setSendMetaErr(null);
     setSendDone(null);
+
+    if (sendAsset === 'usdt') {
+      const micro = parseDecimalUnits(sendAmount, 6);
+      if (!micro || micro < 10_000n) {
+        setSendMetaErr('Enter at least 0.01 USDT.');
+        haptic('warning');
+        return;
+      }
+
+      setSendingPrivate(true);
+      haptic('medium');
+      try {
+        const { jettonWallet, balanceMicro } = await resolveSenderUsdtJettonWallet(
+          connectedAddr,
+          isTestnet
+        );
+        if (balanceMicro < micro) {
+          throw new Error(
+            `Insufficient USDT balance (${(Number(balanceMicro) / 1e6).toFixed(2)} USDT available).`
+          );
+        }
+        const payload = buildModeAUsdtTransferPayloadBase64({
+          amountMicro: micro,
+          stealthDest: sendDerived.non_bounceable,
+          senderResponseAddr: connectedAddr,
+          ephemeralPubkeyHex: sendDerived.ephemeral_pubkey_hex,
+          viewTag: sendDerived.view_tag,
+          note: sendNote,
+        });
+
+        await tonConnectUI.sendTransaction({
+          validUntil: Math.floor(Date.now() / 1000) + 300,
+          messages: [
+            {
+              address: jettonWallet,
+              amount: '60000000', // 0.06 TON gas attached; excess refunded by TEP-74 JettonWallet
+              payload,
+            },
+          ],
+        });
+
+        setSendDone({
+          stealthAddress: sendDerived.non_bounceable,
+          amountLabel: `$${sendAmount.trim()} USDT`,
+          isTestnet,
+        });
+        haptic('success');
+        showToast('Private USDT transfer sent');
+        rerollSendDerivation(sendMeta, isTestnet);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Transaction rejected or failed.';
+        setSendMetaErr(msg);
+        haptic('error');
+      } finally {
+        setSendingPrivate(false);
+      }
+      return;
+    }
+
+    const nano = parseDecimalUnits(sendAmount, 9);
+    if (!nano || nano < 20_000_000n) {
+      setSendMetaErr('Enter at least 0.02 TON.');
+      haptic('warning');
+      return;
+    }
+
     setSendingPrivate(true);
     haptic('medium');
     try {
-      const stealthHashHex = sendDerived.raw_address.split(':')[1];
-      const announcePayload = buildAnnouncePayloadBase64({
+      const modeAPayload = buildModeATonPayloadBase64({
         ephemeralPubkeyHex: sendDerived.ephemeral_pubkey_hex,
         viewTag: sendDerived.view_tag,
-        stealthAddrHashHex: stealthHashHex,
         note: sendNote,
       });
 
+      const messages: Array<{ address: string; amount: string; payload?: string }> = [
+        {
+          address: sendDerived.non_bounceable,
+          amount: nano.toString(),
+          payload: modeAPayload,
+        },
+      ];
+
+      // On Testnet, also emit to the live Testnet Registry so Web Worker scanning picks it up immediately
+      if (isTestnet) {
+        const stealthHashHex = sendDerived.raw_address.split(':')[1];
+        messages.push({
+          address: TESTNET_REGISTRY_ADDRESS,
+          amount: '60000000',
+          payload: buildAnnouncePayloadBase64({
+            ephemeralPubkeyHex: sendDerived.ephemeral_pubkey_hex,
+            viewTag: sendDerived.view_tag,
+            stealthAddrHashHex: stealthHashHex,
+            note: sendNote,
+          }),
+        });
+      }
+
       await tonConnectUI.sendTransaction({
         validUntil: Math.floor(Date.now() / 1000) + 300,
-        messages: [
-          {
-            address: sendDerived.non_bounceable,
-            amount: toNano(sendAmount.trim()).toString(),
-          },
-          {
-            address: TESTNET_REGISTRY_ADDRESS,
-            amount: '60000000', // 0.06 TON attached; excess refunded by nativeReserve(0.01) + SendRemainingBalance
-            payload: announcePayload,
-          },
-        ],
+        messages,
       });
 
       setSendDone({
         stealthAddress: sendDerived.non_bounceable,
-        amountTon: sendAmount.trim(),
+        amountLabel: `${sendAmount.trim()} TON`,
+        isTestnet,
       });
       haptic('success');
       showToast('Private transfer sent');
-      // Re-roll a fresh ephemeral address so the next send never reuses this one-time wallet
       rerollSendDerivation(sendMeta, isTestnet);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Transaction rejected or failed.';
@@ -782,6 +908,15 @@ export default function App() {
     showToast('Payment receipt copied');
   };
 
+  const markBackupConfirmed = () => {
+    setBackupConfirmed(true);
+    try {
+      localStorage.setItem(BACKUP_CONFIRMED_STORAGE, '1');
+    } catch {
+      // ignore
+    }
+  };
+
   const handleSplitBackup = () => {
     if (!keys || keys.watchOnly || !keys.spend_scalar_hex) {
       showToast('Watch-only vaults have no spend key to split');
@@ -793,6 +928,7 @@ export default function App() {
       keys.view_scalar_hex
     ) as string[];
     setShares(generated);
+    markBackupConfirmed();
     haptic('success');
   };
 
@@ -838,6 +974,7 @@ export default function App() {
       };
       setActiveInvoice(nextInv);
       persistInvoices([nextInv]);
+      markBackupConfirmed();
       haptic('success');
       showToast(recovered.watchOnly ? 'Watch-only vault imported' : 'Vault restored');
       if (isTestnet) {
@@ -1139,34 +1276,66 @@ export default function App() {
           {tab === 'receive' && activeInvoice && (
             <section>
               <div className="amount-editor">
+                <div className="asset-switch" role="group" aria-label="Asset">
+                  <button
+                    type="button"
+                    className={`asset-pill ${receiveAsset === 'usdt' ? 'active' : ''}`}
+                    onClick={() => {
+                      haptic('selection');
+                      setReceiveAsset('usdt');
+                      setAmount('');
+                    }}
+                  >
+                    USDT
+                  </button>
+                  <button
+                    type="button"
+                    className={`asset-pill ${receiveAsset === 'ton' ? 'active' : ''}`}
+                    onClick={() => {
+                      haptic('selection');
+                      setReceiveAsset('ton');
+                      setAmount('');
+                    }}
+                  >
+                    TON
+                  </button>
+                </div>
+
                 <div className="amount-row">
-                  <span className="amount-sign">$</span>
+                  {receiveAsset === 'usdt' && <span className="amount-sign">$</span>}
                   <input
                     className="amount-input"
                     type="number"
                     inputMode="decimal"
-                    aria-label="Payment amount in USDT"
+                    aria-label={receiveAsset === 'usdt' ? 'Payment amount in USDT' : 'Payment amount in TON'}
                     style={{ width: `${Math.max(1, (amount || '0').length) + 0.12}ch` }}
                     value={amount}
                     onChange={(e) => setAmount(e.target.value)}
                     placeholder="0"
                   />
+                  {receiveAsset === 'ton' && (
+                    <span className="amount-sign" style={{ fontSize: 22, marginLeft: 4 }}>
+                      TON
+                    </span>
+                  )}
                 </div>
 
                 <div className="preset-row">
-                  {['25', '50', '100', '500'].map((v) => (
-                    <button
-                      key={v}
-                      type="button"
-                      className={`preset-pill ${amount === v ? 'active' : ''}`}
-                      onClick={() => {
-                        haptic('selection');
-                        setAmount(v);
-                      }}
-                    >
-                      ${v}
-                    </button>
-                  ))}
+                  {(receiveAsset === 'usdt' ? ['25', '50', '100', '500'] : ['1', '5', '10', '25']).map(
+                    (v) => (
+                      <button
+                        key={v}
+                        type="button"
+                        className={`preset-pill ${amount === v ? 'active' : ''}`}
+                        onClick={() => {
+                          haptic('selection');
+                          setAmount(v);
+                        }}
+                      >
+                        {receiveAsset === 'usdt' ? `$${v}` : `${v} TON`}
+                      </button>
+                    )
+                  )}
                 </div>
 
                 <input
@@ -1241,10 +1410,14 @@ export default function App() {
                   className="btn btn-primary"
                   onClick={() => {
                     haptic('light');
-                    const label = amount ? `Pay $${amount} USDT` : 'Private TON payment';
+                    const label = amount
+                      ? receiveAsset === 'usdt'
+                        ? `Pay $${amount} USDT`
+                        : `Pay ${amount} TON`
+                      : 'Private TON payment';
                     shareInTelegram(
                       `${label}${note ? ` — ${note}` : ''}\n${activeInvoice.non_bounceable}`,
-                      `ton://transfer/${activeInvoice.non_bounceable}`
+                      receiveTransferUri
                     );
                   }}
                 >
@@ -1283,7 +1456,7 @@ export default function App() {
                       const base = `${window.location.origin}${window.location.pathname}`;
                       const url = `${base}?pay=${encodeURIComponent(keys.meta_address)}${
                         amount ? `&amount=${encodeURIComponent(amount.trim())}` : ''
-                      }&net=${isTestnet ? 'testnet' : 'mainnet'}`;
+                      }&asset=${receiveAsset}&net=${isTestnet ? 'testnet' : 'mainnet'}`;
                       copyText('paylink', url, 'Payment link copied');
                     }}
                   >
@@ -1313,37 +1486,97 @@ export default function App() {
           {/* TAB 2: SEND */}
           {tab === 'send' && (
             <section>
-              <h1 className="title">Send privately</h1>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  marginBottom: 6,
+                }}
+              >
+                <h1 className="title" style={{ margin: 0 }}>
+                  Send privately
+                </h1>
+                <div className="asset-switch" style={{ marginBottom: 0 }} role="group" aria-label="Asset">
+                  <button
+                    type="button"
+                    className={`asset-pill ${sendAsset === 'usdt' ? 'active' : ''}`}
+                    onClick={() => {
+                      haptic('selection');
+                      setSendAsset('usdt');
+                      setSendAmount('10');
+                      setSendMetaErr(null);
+                    }}
+                  >
+                    USDT
+                  </button>
+                  <button
+                    type="button"
+                    className={`asset-pill ${sendAsset === 'ton' ? 'active' : ''}`}
+                    onClick={() => {
+                      haptic('selection');
+                      setSendAsset('ton');
+                      setSendAmount('0.5');
+                      setSendMetaErr(null);
+                    }}
+                  >
+                    TON
+                  </button>
+                </div>
+              </div>
               <p className="subtitle">
                 Paste a recipient&apos;s private ID. Obvel sends to a fresh one-time address
                 automatically.
               </p>
 
-              <input
-                className="field"
-                aria-label="Recipient private ID"
-                placeholder="Paste recipient st:ton:…"
-                value={sendMeta}
-                onChange={(e) => {
-                  setSendMeta(e.target.value);
-                  setSendDone(null);
-                }}
-              />
-
-              <div className="preset-row" style={{ justifyContent: 'flex-start', marginTop: 12 }}>
-                {['0.1', '0.2', '0.5', '1'].map((v) => (
+              <div className="field-wrap">
+                <input
+                  className={`field ${qrScanSupported ? 'with-scan' : ''}`}
+                  aria-label="Recipient private ID"
+                  placeholder="Paste recipient st:ton:…"
+                  value={sendMeta}
+                  onChange={(e) => {
+                    setSendMeta(e.target.value);
+                    setSendDone(null);
+                  }}
+                />
+                {qrScanSupported && (
                   <button
-                    key={v}
                     type="button"
-                    className={`preset-pill ${sendAmount === v ? 'active' : ''}`}
-                    onClick={() => {
-                      haptic('selection');
-                      setSendAmount(v);
+                    className="field-scan-btn"
+                    aria-label="Scan QR code"
+                    onClick={async () => {
+                      haptic('light');
+                      const scanned = await scanQrInTelegram('Scan recipient st:ton: QR');
+                      if (!scanned) return;
+                      const parsed = extractScannedTarget(scanned);
+                      setSendMeta(parsed.value);
+                      if (parsed.asset) setSendAsset(parsed.asset);
+                      if (parsed.amount) setSendAmount(parsed.amount);
+                      setSendDone(null);
                     }}
                   >
-                    {v} TON
+                    <ScanLine size={15} />
                   </button>
-                ))}
+                )}
+              </div>
+
+              <div className="preset-row" style={{ justifyContent: 'flex-start', marginTop: 12 }}>
+                {(sendAsset === 'usdt' ? ['10', '25', '50', '100'] : ['0.2', '0.5', '1', '5']).map(
+                  (v) => (
+                    <button
+                      key={v}
+                      type="button"
+                      className={`preset-pill ${sendAmount === v ? 'active' : ''}`}
+                      onClick={() => {
+                        haptic('selection');
+                        setSendAmount(v);
+                      }}
+                    >
+                      {sendAsset === 'usdt' ? `$${v}` : `${v} TON`}
+                    </button>
+                  )
+                )}
               </div>
 
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.3fr', gap: 10, marginTop: 10 }}>
@@ -1351,8 +1584,8 @@ export default function App() {
                   className="field"
                   type="number"
                   inputMode="decimal"
-                  aria-label="Amount in TON"
-                  placeholder="TON amount"
+                  aria-label={sendAsset === 'usdt' ? 'Amount in USDT' : 'Amount in TON'}
+                  placeholder={sendAsset === 'usdt' ? 'USDT amount' : 'TON amount'}
                   value={sendAmount}
                   onChange={(e) => setSendAmount(e.target.value)}
                 />
@@ -1407,23 +1640,16 @@ export default function App() {
                 type="button"
                 className="btn btn-primary"
                 style={{ marginTop: 16 }}
-                disabled={sendingPrivate || (isTestnet && !sendDerived)}
-                onClick={() => {
-                  if (!isTestnet) {
-                    haptic('selection');
-                    setIsTestnet(true);
-                    return;
-                  }
-                  handleSendPrivately();
-                }}
+                disabled={sendingPrivate || !sendDerived}
+                onClick={handleSendPrivately}
               >
                 <Send size={16} />
-                {!isTestnet
-                  ? 'Switch to Testnet to send'
-                  : sendingPrivate
+                {sendingPrivate
                   ? 'Confirm in wallet…'
                   : !connectedAddr
                   ? 'Connect wallet to send'
+                  : sendAsset === 'usdt'
+                  ? `Send $${sendAmount || '0'} USDT privately`
                   : `Send ${sendAmount || '0'} TON privately`}
               </button>
 
@@ -1431,13 +1657,13 @@ export default function App() {
                 <div className="verdict ok" style={{ marginTop: 14 }}>
                   <div className="verdict-title">
                     <ShieldCheck size={19} color="var(--ok)" />
-                    <span>Sent {sendDone.amountTon} TON privately</span>
+                    <span>Sent {sendDone.amountLabel} privately</span>
                   </div>
                   <p className="verdict-text">
                     Delivered to one-time address {shortAddr(sendDone.stealthAddress)}.
                   </p>
                   <a
-                    href={`https://testnet.tonviewer.com/${sendDone.stealthAddress}`}
+                    href={`https://${sendDone.isTestnet ? 'testnet.' : ''}tonviewer.com/${sendDone.stealthAddress}`}
                     target="_blank"
                     rel="noreferrer"
                     style={{
@@ -1463,16 +1689,34 @@ export default function App() {
                 Verify any TON address or Obvel payment receipt privately on your device.
               </p>
 
-              <input
-                className="field"
-                aria-label="TON address or Obvel receipt"
-                placeholder="Paste a TON address or obvel-rcpt:…"
-                value={checkInput}
-                onChange={(e) => setCheckInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') runVerification();
-                }}
-              />
+              <div className="field-wrap">
+                <input
+                  className={`field ${qrScanSupported ? 'with-scan' : ''}`}
+                  aria-label="TON address or Obvel receipt"
+                  placeholder="Paste a TON address or obvel-rcpt:…"
+                  value={checkInput}
+                  onChange={(e) => setCheckInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') runVerification();
+                  }}
+                />
+                {qrScanSupported && (
+                  <button
+                    type="button"
+                    className="field-scan-btn"
+                    aria-label="Scan QR code"
+                    onClick={async () => {
+                      haptic('light');
+                      const scanned = await scanQrInTelegram('Scan TON address QR');
+                      if (!scanned) return;
+                      const parsed = extractScannedTarget(scanned);
+                      runVerification(parsed.value);
+                    }}
+                  >
+                    <ScanLine size={15} />
+                  </button>
+                )}
+              </div>
 
               {lastReceipt && (
                 <div className="chips">
@@ -1556,15 +1800,18 @@ export default function App() {
           {tab === 'balance' && keys && (
             <section>
               <div className="balance-hero">
-                <div className="balance-number">${totals.usdt.toFixed(2)}</div>
+                <div className="balance-number">
+                  {totals.usdt === 0 && totals.ton > 0
+                    ? `${totals.ton.toFixed(3)} TON`
+                    : `$${totals.usdt.toFixed(2)}`}
+                </div>
                 <div className="balance-sub">
                   <span>
                     {keys.watchOnly && 'Watch-only · '}
-                    {totals.ton > 0
-                      ? `${totals.ton.toFixed(3)} TON · Private balance`
-                      : isTestnet
-                      ? 'Testnet balance'
-                      : 'Private balance'}
+                    {totals.usdt > 0 && totals.ton > 0
+                      ? `${totals.ton.toFixed(3)} TON · `
+                      : ''}
+                    {isTestnet ? 'Testnet balance' : 'Private balance'}
                   </span>
                   <button
                     type="button"
@@ -1585,18 +1832,67 @@ export default function App() {
                 </div>
               </div>
 
+              {(totals.usdt > 0 || totals.ton > 0) && !keys.watchOnly && !backupConfirmed && (
+                <div
+                  className="sheet"
+                  style={{
+                    marginTop: 0,
+                    marginBottom: 14,
+                    padding: '12px 14px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 12,
+                  }}
+                >
+                  <div style={{ fontSize: 12.5, color: 'var(--ink-dim)', lineHeight: 1.4 }}>
+                    <strong style={{ color: 'var(--ink)' }}>Back up your vault</strong> — save your
+                    2-of-3 keys so you never lose funds on reinstall.
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-compact"
+                    style={{ flexShrink: 0 }}
+                    onClick={() => {
+                      haptic('light');
+                      setBackupOpen(true);
+                      handleSplitBackup();
+                    }}
+                  >
+                    Back up
+                  </button>
+                </div>
+              )}
+
               {withdrawTarget && (
                 <div className="sheet">
                   <div style={{ fontWeight: 600, marginBottom: 4 }}>Withdraw funds</div>
                   <div className="list-muted" style={{ marginBottom: 10 }}>
                     From {shortAddr(withdrawTarget.non_bounceable)}
                   </div>
-                  <input
-                    className="field"
-                    placeholder="Destination TON address"
-                    value={withdrawDest}
-                    onChange={(e) => setWithdrawDest(e.target.value)}
-                  />
+                  <div className="field-wrap">
+                    <input
+                      className={`field ${qrScanSupported ? 'with-scan' : ''}`}
+                      placeholder="Destination TON address"
+                      value={withdrawDest}
+                      onChange={(e) => setWithdrawDest(e.target.value)}
+                    />
+                    {qrScanSupported && (
+                      <button
+                        type="button"
+                        className="field-scan-btn"
+                        aria-label="Scan destination QR"
+                        onClick={async () => {
+                          haptic('light');
+                          const scanned = await scanQrInTelegram('Scan destination TON address');
+                          if (!scanned) return;
+                          setWithdrawDest(extractScannedTarget(scanned).value);
+                        }}
+                      >
+                        <ScanLine size={15} />
+                      </button>
+                    )}
+                  </div>
                   {withdrawScamDest && (
                     <div className="verdict risk" style={{ marginTop: 10, padding: '10px 12px' }}>
                       <div className="verdict-title" style={{ fontSize: 13 }}>

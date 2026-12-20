@@ -3,8 +3,9 @@
 // and packs live `StealthAnnouncementEvent` (0x53544542) external-out messages into
 // the canonical 65-byte compact binary format for off-main-thread WASM Web Worker scanning.
 
-import { Cell, beginCell } from '@ton/core';
+import { Address, Cell, beginCell } from '@ton/core';
 import { resolveTonapiBase } from './tonapi';
+import { USDT_MASTER_MAINNET, USDT_MASTER_TESTNET } from './gasless';
 
 export const TESTNET_REGISTRY_ADDRESS = 'kQBY5v2gLeGMWaE2vx7XQpXLrP9HRfsjNmnP6sfrBIrmIm4q';
 export const TESTNET_REGISTRY_RAW =
@@ -12,8 +13,10 @@ export const TESTNET_REGISTRY_RAW =
 
 export const ANNOUNCE_STEALTH_OPCODE = 0x53544541;
 export const STEALTH_EVENT_OPCODE = 0x53544542;
+export const INLINE_STEALTH_OPCODE = 0x53544549; // Mode A inline TEP-74 / TON transfer payload
+export const TEP74_TRANSFER_OPCODE = 0x0f8a7ea5;
 export const COMPACT_RECORD_BYTES = 65;
-export const MAX_METADATA_BYTES = 48; // 384 bits (enforced on-chain in contracts/registry.tact)
+export const MAX_METADATA_BYTES = 48; // 384 bits (enforced on-chain in contracts/registry.tolk & .tact)
 
 export interface ParsedRegistryEvent {
   ephemeralPubkeyHex: string;
@@ -40,6 +43,112 @@ function hexToBytes(hex: string): Uint8Array {
     out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
   }
   return out;
+}
+
+/**
+ * Parses a positive decimal amount string into integer base units without float rounding.
+ */
+export function parseDecimalUnits(raw: string, decimals: number): bigint | null {
+  const s = raw.trim().replace(',', '.');
+  if (!/^\d+(\.\d+)?$/.test(s)) return null;
+  const [whole, frac = ''] = s.split('.');
+  const paddedFrac = frac.slice(0, decimals).padEnd(decimals, '0');
+  const val = BigInt(whole) * 10n ** BigInt(decimals) + BigInt(paddedFrac || '0');
+  return val > 0n ? val : null;
+}
+
+/**
+ * Builds the canonical 38-byte Mode A inline stealth announcement cell
+ * (`0x53544549 || scheme_id=1 || view_tag || R_eph || optional_memo<=48B`).
+ */
+export function buildInlineStealthCell(params: {
+  ephemeralPubkeyHex: string;
+  viewTag: number;
+  note?: string;
+}): Cell {
+  const b = beginCell()
+    .storeUint(INLINE_STEALTH_OPCODE, 32)
+    .storeUint(1, 8)
+    .storeUint(params.viewTag & 0xff, 8)
+    .storeUint(BigInt('0x' + params.ephemeralPubkeyHex), 256);
+
+  if (params.note && params.note.trim().length > 0) {
+    const encoded = new TextEncoder().encode(params.note.trim()).slice(0, MAX_METADATA_BYTES);
+    b.storeBuffer(Buffer.from(encoded));
+  }
+  return b.endCell();
+}
+
+/**
+ * Encodes a Mode A inline TON transfer payload (base64 BoC) — works in 1 tx on Mainnet & Testnet.
+ */
+export function buildModeATonPayloadBase64(params: {
+  ephemeralPubkeyHex: string;
+  viewTag: number;
+  note?: string;
+}): string {
+  return buildInlineStealthCell(params).toBoc().toString('base64');
+}
+
+/**
+ * Encodes a TEP-74 `transfer` (`0x0f8a7ea5`) payload carrying the Mode A inline stealth cell
+ * inside `forward_payload` (`forward_ton_amount = 1 nanoTON`), requiring 0 extra registry tx.
+ */
+export function buildModeAUsdtTransferPayloadBase64(params: {
+  amountMicro: bigint;
+  stealthDest: string;
+  senderResponseAddr: string;
+  ephemeralPubkeyHex: string;
+  viewTag: number;
+  note?: string;
+}): string {
+  const inlineCell = buildInlineStealthCell({
+    ephemeralPubkeyHex: params.ephemeralPubkeyHex,
+    viewTag: params.viewTag,
+    note: params.note,
+  });
+  return beginCell()
+    .storeUint(TEP74_TRANSFER_OPCODE, 32)
+    .storeUint(0, 64)
+    .storeCoins(params.amountMicro)
+    .storeAddress(Address.parse(params.stealthDest))
+    .storeAddress(Address.parse(params.senderResponseAddr))
+    .storeBit(false) // custom_payload = null
+    .storeCoins(1n) // 1 nanoTON triggers TEP-74 transfer_notification to stealth W5
+    .storeBit(true) // forward_payload in ref
+    .storeRef(inlineCell)
+    .endCell()
+    .toBoc()
+    .toString('base64');
+}
+
+/**
+ * Resolves the connected sender's USDT Jetton Wallet address & balance via TONAPI.
+ */
+export async function resolveSenderUsdtJettonWallet(
+  senderAddr: string,
+  isTestnet: boolean
+): Promise<{ jettonWallet: string; balanceMicro: bigint }> {
+  const master = isTestnet ? USDT_MASTER_TESTNET : USDT_MASTER_MAINNET;
+  const url = `${resolveTonapiBase(isTestnet)}/v2/accounts/${encodeURIComponent(
+    senderAddr
+  )}/jettons/${encodeURIComponent(master)}`;
+  const res = await fetch(url);
+  if (!res.ok) {
+    throw new Error('Could not find a USDT balance on your connected wallet.');
+  }
+  const data = (await res.json()) as {
+    balance?: string;
+    wallet_address?: { address?: string };
+  };
+  const jw = data.wallet_address?.address;
+  if (!jw) {
+    throw new Error('Connected wallet has no USDT Jetton wallet yet.');
+  }
+  return {
+    jettonWallet: Address.parse(jw).toString({ testOnly: isTestnet, bounceable: true }),
+    balanceMicro: BigInt(data.balance ?? '0'),
+  };
 }
 
 /**

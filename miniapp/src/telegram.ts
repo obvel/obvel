@@ -13,6 +13,9 @@ interface TgSecureStorage {
 
 interface TgWebApp {
   initData?: string;
+  initDataUnsafe?: {
+    start_param?: string;
+  };
   platform?: string;
   version?: string;
   colorScheme?: 'light' | 'dark';
@@ -23,6 +26,8 @@ interface TgWebApp {
   setBackgroundColor?: (color: string) => void;
   onEvent?: (event: string, cb: () => void) => void;
   offEvent?: (event: string, cb: () => void) => void;
+  showScanQrPopup?: (params: { text?: string }, cb?: (data: string) => boolean | void) => void;
+  closeScanQrPopup?: () => void;
   HapticFeedback?: {
     impactOccurred(style: 'light' | 'medium' | 'heavy' | 'rigid' | 'soft'): void;
     notificationOccurred(type: 'error' | 'success' | 'warning'): void;
@@ -221,4 +226,99 @@ export function shareInTelegram(text: string, url?: string) {
   } else {
     window.open(shareUrl, '_blank', 'noopener,noreferrer');
   }
+}
+
+export function canScanQr(): boolean {
+  const wa = window.Telegram?.WebApp;
+  return Boolean(isInsideTelegram() && typeof wa?.showScanQrPopup === 'function');
+}
+
+/**
+ * Opens Telegram's native camera QR scanner and resolves with the scanned string (or null if closed).
+ */
+export function scanQrInTelegram(hint = 'Scan TON address or private ID'): Promise<string | null> {
+  const wa = window.Telegram?.WebApp;
+  const showScan = wa?.showScanQrPopup;
+  if (!canScanQr() || !wa || !showScan) {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val: string | null) => {
+      if (settled) return;
+      settled = true;
+      wa.offEvent?.('scanQrPopupClosed', onClosed);
+      try {
+        wa.closeScanQrPopup?.();
+      } catch {
+        // ignore
+      }
+      resolve(val);
+    };
+    const onClosed = () => finish(null);
+    wa.onEvent?.('scanQrPopupClosed', onClosed);
+    try {
+      showScan.call(wa, { text: hint }, (data) => {
+        if (typeof data === 'string' && data.trim().length > 0) {
+          finish(data.trim());
+          return true;
+        }
+        return false;
+      });
+    } catch {
+      finish(null);
+    }
+  });
+}
+
+export function getTelegramStartParam(): string | null {
+  const sp = window.Telegram?.WebApp?.initDataUnsafe?.start_param;
+  if (typeof sp === 'string' && sp.trim().length > 0) return sp.trim();
+  try {
+    const qs = new URLSearchParams(window.location.search);
+    const param = qs.get('tgWebAppStartParam')?.trim();
+    return param || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Extracts a TON address, `st:ton:` meta-address, or `obvel-rcpt:` from raw QR text or deep link.
+ */
+export function extractScannedTarget(raw: string): {
+  value: string;
+  amount?: string;
+  asset?: 'usdt' | 'ton';
+} {
+  const s = raw.trim();
+  if (s.startsWith('st:ton:') || s.startsWith('obvel-rcpt:')) {
+    return { value: s };
+  }
+  if (s.startsWith('ton://transfer/')) {
+    const withoutScheme = s.slice('ton://transfer/'.length);
+    const [addrPart, queryPart] = withoutScheme.split('?');
+    const qs = new URLSearchParams(queryPart ?? '');
+    const jetton = qs.get('jetton');
+    const amtRaw = qs.get('amount');
+    let amount: string | undefined;
+    if (amtRaw && /^\d+$/.test(amtRaw)) {
+      const decimals = jetton ? 1e6 : 1e9;
+      amount = String(Number(amtRaw) / decimals);
+    }
+    return { value: addrPart.trim(), amount, asset: jetton ? 'usdt' : 'ton' };
+  }
+  if (s.startsWith('http://') || s.startsWith('https://')) {
+    try {
+      const u = new URL(s);
+      const pay = u.searchParams.get('pay')?.trim();
+      const amount = u.searchParams.get('amount')?.trim() || undefined;
+      const assetParam = u.searchParams.get('asset')?.toLowerCase();
+      const asset = assetParam === 'ton' ? 'ton' : assetParam === 'usdt' ? 'usdt' : undefined;
+      if (pay) return { value: pay, amount, asset };
+    } catch {
+      // fall through
+    }
+  }
+  return { value: s };
 }
