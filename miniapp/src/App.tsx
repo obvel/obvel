@@ -10,7 +10,6 @@ import {
   RefreshCw,
   ArrowUpRight,
   Send,
-  Radar,
   Lock,
   Shield,
   QrCode,
@@ -45,12 +44,7 @@ import {
   secureSet,
   shareInTelegram,
 } from './telegram';
-import {
-  fetchLiveAccount,
-  getCustomRpcBase,
-  setCustomRpcBase,
-  type LiveAccountInfo,
-} from './tonapi';
+import { fetchLiveAccount, type LiveAccountInfo } from './tonapi';
 import {
   fetchStealthWalletBalances,
   withdrawStealthWallet,
@@ -116,10 +110,6 @@ interface VerifiedReceiptPayload {
   issued_at: number;
 }
 
-interface ShieldMeta {
-  flaggedCount: number;
-}
-
 const KEYS_STORAGE = 'obvel_ton_stealth_v1_keys';
 const INVOICES_STORAGE = 'obvel_ton_stealth_v1_invoices';
 const BURNERS_STORAGE = 'obvel_ton_stealth_v1_burners';
@@ -157,16 +147,11 @@ export default function App() {
   const [bootError, setBootError] = useState<string | null>(null);
   const [bootNonce, setBootNonce] = useState(0);
   const [isTestnet, setIsTestnet] = useState(false);
-  const [inTelegram, setInTelegram] = useState(false);
-  const [ephemeralNoticeDismissed, setEphemeralNoticeDismissed] = useState(false);
-  const [storageMode, setStorageMode] = useState('');
-  const [customRpcInput, setCustomRpcInput] = useState(() => getCustomRpcBase());
   const [toast, setToast] = useState<string | null>(null);
   const pollAbortRef = useRef<AbortController | null>(null);
 
   const [keys, setKeys] = useState<KeyBundle | null>(null);
   const [bloomBytes, setBloomBytes] = useState<Uint8Array | null>(null);
-  const [shieldMeta, setShieldMeta] = useState<ShieldMeta>({ flaggedCount: 0 });
 
   // Receive
   const [amount, setAmount] = useState('');
@@ -187,12 +172,10 @@ export default function App() {
   const [sendDone, setSendDone] = useState<{
     stealthAddress: string;
     amountTon: string;
-    viewTag: number;
   } | null>(null);
 
-  // Live Registry Web Worker Scanner
+  // Silent live registry Web Worker scanner
   const [scanningRegistry, setScanningRegistry] = useState(false);
-  const [registryStatus, setRegistryStatus] = useState<string | null>(null);
 
   // Check (TON addresses + Obvel receipts)
   const [checkInput, setCheckInput] = useState('');
@@ -263,9 +246,7 @@ export default function App() {
 
   // Boot core silently
   useEffect(() => {
-    const env = initTelegramEnv();
-    setInTelegram(env.inTelegram);
-    setStorageMode(env.storageMode);
+    initTelegramEnv();
     setBootError(null);
 
     let cancelled = false;
@@ -276,17 +257,11 @@ export default function App() {
 
         // Load real compiled ton-studio/ton-labels Bloom index
         try {
-          const [bfRes, metaRes] = await Promise.all([
-            fetch('./shield.tsbf'),
-            fetch('./shield-meta.json'),
-          ]);
+          const bfRes = await fetch('./shield.tsbf');
           if (bfRes.ok) {
             setBloomBytes(new Uint8Array(await bfRes.arrayBuffer()));
           } else {
             setBloomBytes(build_scam_bloom([], 0.001));
-          }
-          if (metaRes.ok) {
-            setShieldMeta((await metaRes.json()) as ShieldMeta);
           }
         } catch {
           setBloomBytes(build_scam_bloom([], 0.001));
@@ -500,29 +475,17 @@ export default function App() {
     rerollSendDerivation(sendMeta, isTestnet);
   }, [sendMeta, isTestnet, rerollSendDerivation]);
 
-  // Scan live Testnet StealthAnnouncementRegistry in off-main-thread Web Worker
+  // Scan live Testnet StealthAnnouncementRegistry silently in off-main-thread Web Worker
   const scanLiveRegistry = useCallback(
     async (keysOverride?: KeyBundle, testnetOverride?: boolean) => {
       const activeKeys = keysOverride ?? keys;
       const net = testnetOverride ?? isTestnet;
-      if (!activeKeys || !ready) return;
-      if (!net) {
-        setRegistryStatus('On-chain registry is live on Testnet (v0.1.0-alpha).');
-        return;
-      }
+      if (!activeKeys || !ready || !net) return;
 
       setScanningRegistry(true);
-      setRegistryStatus('Fetching live Testnet registry events…');
       try {
         const fetched = await fetchLiveRegistryEvents({ isTestnet: true, limit: 100 });
-        if (!fetched.supported) {
-          setRegistryStatus(fetched.reason ?? 'Registry unavailable on this network.');
-          return;
-        }
-        if (fetched.events.length === 0) {
-          setRegistryStatus('0 events found on Testnet registry.');
-          return;
-        }
+        if (!fetched.supported || fetched.events.length === 0) return;
 
         const scanRes = await scanPackedInWorker({
           metaAddress: activeKeys.meta_address,
@@ -545,7 +508,7 @@ export default function App() {
             non_bounceable: m.non_bounceable,
             bounceable: m.bounceable,
             amount: '',
-            note: ev.metadataText || 'Discovered on-chain',
+            note: ev.metadataText || 'Private payment',
             isTestnet: true,
             createdAt: ev.timestamp ? ev.timestamp * 1000 : Date.now(),
             discoveredOnChain: true,
@@ -577,16 +540,12 @@ export default function App() {
           setBalances((prev) => ({ ...prev, ...Object.fromEntries(entries) }));
         }
 
-        const engine = scanRes.usedWorker ? 'Web Worker' : 'WASM';
-        setRegistryStatus(
-          `Scanned ${scanRes.scannedCount} live events in ${scanRes.scanMs.toFixed(1)} ms (${engine}) · ${scanRes.matches.length} matched${newlyDiscovered > 0 ? ` (${newlyDiscovered} new)` : ''}`
-        );
         if (newlyDiscovered > 0) {
           haptic('success');
-          showToast(`Found ${newlyDiscovered} incoming stealth payment${newlyDiscovered > 1 ? 's' : ''}!`);
+          showToast(`Found ${newlyDiscovered} new payment${newlyDiscovered > 1 ? 's' : ''}`);
         }
-      } catch (err) {
-        setRegistryStatus(err instanceof Error ? err.message : 'Registry scan failed.');
+      } catch {
+        // fail silently during background sync
       } finally {
         setScanningRegistry(false);
       }
@@ -644,10 +603,9 @@ export default function App() {
       setSendDone({
         stealthAddress: sendDerived.non_bounceable,
         amountTon: sendAmount.trim(),
-        viewTag: sendDerived.view_tag,
       });
       haptic('success');
-      showToast('Private transfer & announcement sent!');
+      showToast('Private transfer sent');
       // Re-roll a fresh ephemeral address so the next send never reuses this one-time wallet
       rerollSendDerivation(sendMeta, isTestnet);
     } catch (err) {
@@ -1108,26 +1066,27 @@ export default function App() {
             <circle cx="140" cy="128" r="28" fill={isTestnet ? 'var(--warn)' : 'var(--ink)'} />
           </svg>
           <span>Obvel</span>
-          <button
-            type="button"
-            className={`preset-pill ${isTestnet ? 'active' : ''}`}
-            style={{
-              marginLeft: 6,
-              padding: '3px 8px',
-              fontSize: 11,
-              color: isTestnet ? 'var(--warn)' : 'var(--ink-dim)',
-            }}
-            onClick={() => {
-              const nextNet = !isTestnet;
-              setIsTestnet(nextNet);
-              haptic('selection');
-              const match = savedInvoices.find((i) => i.isTestnet === nextNet);
-              if (match) setActiveInvoice(match);
-              else createNewAddress(nextNet);
-            }}
-          >
-            {isTestnet ? 'Testnet' : 'Mainnet'}
-          </button>
+          {isTestnet && (
+            <button
+              type="button"
+              className="preset-pill active"
+              style={{
+                marginLeft: 4,
+                padding: '2px 8px',
+                fontSize: 11,
+                color: 'var(--warn)',
+              }}
+              onClick={() => {
+                setIsTestnet(false);
+                haptic('selection');
+                const match = savedInvoices.find((i) => !i.isTestnet);
+                if (match) setActiveInvoice(match);
+                else createNewAddress(false);
+              }}
+            >
+              Testnet
+            </button>
+          )}
         </div>
 
         <button
@@ -1176,48 +1135,6 @@ export default function App() {
         </div>
       ) : (
         <main>
-          {!inTelegram && !ephemeralNoticeDismissed && !keys?.watchOnly && (
-            <div
-              className="sheet"
-              style={{
-                marginBottom: 14,
-                padding: '10px 12px',
-                borderColor: 'rgba(245, 158, 11, 0.3)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 10,
-              }}
-            >
-              <div style={{ fontSize: 12, color: 'var(--ink-dim)', lineHeight: 1.4 }}>
-                <strong style={{ color: 'var(--warn)' }}>Browser RAM session</strong> — keys clear
-                on reload. Export a 2-of-3 backup before receiving funds.
-              </div>
-              <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-compact"
-                  style={{ fontSize: 11.5, padding: '5px 9px' }}
-                  onClick={() => {
-                    setTab('balance');
-                    setBackupOpen(true);
-                    setEphemeralNoticeDismissed(true);
-                  }}
-                >
-                  Backup
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  aria-label="Dismiss notice"
-                  onClick={() => setEphemeralNoticeDismissed(true)}
-                >
-                  ×
-                </button>
-              </div>
-            </div>
-          )}
-
           {/* TAB 1: RECEIVE */}
           {tab === 'receive' && activeInvoice && (
             <section>
@@ -1347,50 +1264,36 @@ export default function App() {
               </div>
 
               {keys && (
-                <div className="sheet" style={{ marginTop: 16, padding: '12px 14px' }}>
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      marginBottom: 8,
+                <div className="subtle-actions">
+                  <button
+                    type="button"
+                    className="subtle-link"
+                    onClick={() =>
+                      copyText('meta', keys.meta_address, 'Private ID copied')
+                    }
+                  >
+                    {copied === 'meta' ? <Check size={13} color="var(--ok)" /> : <Copy size={13} />}
+                    {copied === 'meta' ? 'ID copied' : 'Copy private ID'}
+                  </button>
+                  <span className="subtle-sep" aria-hidden="true" />
+                  <button
+                    type="button"
+                    className="subtle-link"
+                    onClick={() => {
+                      const base = `${window.location.origin}${window.location.pathname}`;
+                      const url = `${base}?pay=${encodeURIComponent(keys.meta_address)}${
+                        amount ? `&amount=${encodeURIComponent(amount.trim())}` : ''
+                      }&net=${isTestnet ? 'testnet' : 'mainnet'}`;
+                      copyText('paylink', url, 'Payment link copied');
                     }}
                   >
-                    <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ink)' }}>
-                      Permanent private ID
-                    </span>
-                    <span className="list-muted" style={{ fontSize: 11.5 }}>
-                      {shortAddr(keys.meta_address)}
-                    </span>
-                  </div>
-                  <div className="btn-grid">
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-compact"
-                      style={{ width: '100%' }}
-                      onClick={() =>
-                        copyText('meta', keys.meta_address, 'st:ton: address copied')
-                      }
-                    >
-                      {copied === 'meta' ? <Check size={13} /> : <Copy size={13} />}
-                      {copied === 'meta' ? 'Copied' : 'Copy st:ton:'}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-compact"
-                      style={{ width: '100%' }}
-                      onClick={() => {
-                        const base = `${window.location.origin}${window.location.pathname}`;
-                        const url = `${base}?pay=${encodeURIComponent(keys.meta_address)}${
-                          amount ? `&amount=${encodeURIComponent(amount.trim())}` : ''
-                        }&net=${isTestnet ? 'testnet' : 'mainnet'}`;
-                        copyText('paylink', url, 'Payment link copied');
-                      }}
-                    >
-                      {copied === 'paylink' ? <Check size={13} /> : <Link2 size={13} />}
-                      {copied === 'paylink' ? 'Copied' : 'Pay link'}
-                    </button>
-                  </div>
+                    {copied === 'paylink' ? (
+                      <Check size={13} color="var(--ok)" />
+                    ) : (
+                      <Link2 size={13} />
+                    )}
+                    {copied === 'paylink' ? 'Link copied' : 'Payment link'}
+                  </button>
                 </div>
               )}
 
@@ -1399,7 +1302,7 @@ export default function App() {
                   textAlign: 'center',
                   fontSize: 12.5,
                   color: 'var(--ink-faint)',
-                  marginTop: 14,
+                  marginTop: 12,
                 }}
               >
                 Senders never see your main wallet or balance.
@@ -1407,42 +1310,18 @@ export default function App() {
             </section>
           )}
 
-          {/* TAB 2: SEND (2-WAY STEALTH TRANSFER + LIVE TESTNET REGISTRY ANNOUNCEMENT) */}
+          {/* TAB 2: SEND */}
           {tab === 'send' && (
             <section>
               <h1 className="title">Send privately</h1>
               <p className="subtitle">
-                Paste a recipient&apos;s permanent <code>st:ton:</code> ID. Obvel derives a fresh
-                one-time Wallet W5 and publishes the announcement in one batch.
+                Paste a recipient&apos;s private ID. Obvel sends to a fresh one-time address
+                automatically.
               </p>
-
-              {!isTestnet && (
-                <div className="verdict warn" style={{ marginTop: 0, marginBottom: 14 }}>
-                  <div className="verdict-title">
-                    <ShieldAlert size={18} color="var(--warn)" />
-                    <span>Testnet-only in v0.1.0-alpha</span>
-                  </div>
-                  <p className="verdict-text">
-                    The on-chain announcement registry is currently deployed on TON Testnet. Switch
-                    to Testnet to send a live 2-way stealth payment.
-                  </p>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-compact"
-                    style={{ marginTop: 10 }}
-                    onClick={() => {
-                      haptic('selection');
-                      setIsTestnet(true);
-                    }}
-                  >
-                    Switch to Testnet
-                  </button>
-                </div>
-              )}
 
               <input
                 className="field"
-                aria-label="Recipient st:ton meta-address"
+                aria-label="Recipient private ID"
                 placeholder="Paste recipient st:ton:…"
                 value={sendMeta}
                 onChange={(e) => {
@@ -1451,23 +1330,7 @@ export default function App() {
                 }}
               />
 
-              {keys && (
-                <div className="chips">
-                  <button
-                    type="button"
-                    className="chip"
-                    onClick={() => {
-                      haptic('selection');
-                      setSendMeta(keys.meta_address);
-                      setSendDone(null);
-                    }}
-                  >
-                    Use my own ID (self-test)
-                  </button>
-                </div>
-              )}
-
-              <div className="preset-row" style={{ justifyContent: 'flex-start', marginTop: 10 }}>
+              <div className="preset-row" style={{ justifyContent: 'flex-start', marginTop: 12 }}>
                 {['0.1', '0.2', '0.5', '1'].map((v) => (
                   <button
                     key={v}
@@ -1495,8 +1358,8 @@ export default function App() {
                 />
                 <input
                   className="field"
-                  aria-label="Optional short note (max 48 bytes)"
-                  placeholder="Optional note (<=48B)"
+                  aria-label="Optional note"
+                  placeholder="Optional note"
                   maxLength={48}
                   value={sendNote}
                   onChange={(e) => setSendNote(e.target.value)}
@@ -1510,60 +1373,54 @@ export default function App() {
               )}
 
               {sendDerived && (
-                <div className="sheet" style={{ marginTop: 14 }}>
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      marginBottom: 8,
-                    }}
-                  >
-                    <span style={{ fontSize: 12.5, fontWeight: 600 }}>
-                      Derived one-time W5 wallet
-                    </span>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      aria-label="Derive fresh ephemeral address"
-                      onClick={() => {
-                        haptic('light');
-                        rerollSendDerivation(sendMeta, isTestnet);
+                <div
+                  className="list-row"
+                  style={{ marginTop: 12, borderTop: '1px solid var(--hairline)' }}
+                >
+                  <div>
+                    <div className="list-muted">One-time address</div>
+                    <div
+                      style={{
+                        fontFamily: "'JetBrains Mono', ui-monospace, monospace",
+                        fontSize: 12.5,
+                        marginTop: 2,
                       }}
                     >
-                      <RefreshCw size={13} />
-                    </button>
-                  </div>
-                  <div className="list">
-                    <div className="list-row">
-                      <span className="list-muted">Stealth W5</span>
-                      <span className="list-val">{shortAddr(sendDerived.non_bounceable)}</span>
-                    </div>
-                    <div className="list-row">
-                      <span className="list-muted">View tag</span>
-                      <span className="list-val">
-                        0x{sendDerived.view_tag.toString(16).padStart(2, '0')}
-                      </span>
-                    </div>
-                    <div className="list-row">
-                      <span className="list-muted">Batch</span>
-                      <span className="list-val" style={{ fontSize: 12 }}>
-                        {sendAmount || '0'} TON + Registry announce
-                      </span>
+                      {shortAddr(sendDerived.non_bounceable)}
                     </div>
                   </div>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label="Generate new one-time address"
+                    onClick={() => {
+                      haptic('light');
+                      rerollSendDerivation(sendMeta, isTestnet);
+                    }}
+                  >
+                    <RefreshCw size={13} />
+                  </button>
                 </div>
               )}
 
               <button
                 type="button"
                 className="btn btn-primary"
-                style={{ marginTop: 14 }}
-                disabled={sendingPrivate || !sendDerived || !isTestnet}
-                onClick={handleSendPrivately}
+                style={{ marginTop: 16 }}
+                disabled={sendingPrivate || (isTestnet && !sendDerived)}
+                onClick={() => {
+                  if (!isTestnet) {
+                    haptic('selection');
+                    setIsTestnet(true);
+                    return;
+                  }
+                  handleSendPrivately();
+                }}
               >
                 <Send size={16} />
-                {sendingPrivate
+                {!isTestnet
+                  ? 'Switch to Testnet to send'
+                  : sendingPrivate
                   ? 'Confirm in wallet…'
                   : !connectedAddr
                   ? 'Connect wallet to send'
@@ -1577,9 +1434,7 @@ export default function App() {
                     <span>Sent {sendDone.amountTon} TON privately</span>
                   </div>
                   <p className="verdict-text">
-                    Funded {shortAddr(sendDone.stealthAddress)} and published announcement (view tag
-                    0x{sendDone.viewTag.toString(16).padStart(2, '0')}) to the live Testnet
-                    registry.
+                    Delivered to one-time address {shortAddr(sendDone.stealthAddress)}.
                   </p>
                   <a
                     href={`https://testnet.tonviewer.com/${sendDone.stealthAddress}`}
@@ -1593,7 +1448,7 @@ export default function App() {
                       textDecoration: 'underline',
                     }}
                   >
-                    View on Tonviewer Testnet →
+                    View transaction →
                   </a>
                 </div>
               )}
@@ -1692,9 +1547,7 @@ export default function App() {
               )}
 
               <p style={{ fontSize: 12.5, color: 'var(--ink-faint)', marginTop: 18 }}>
-                {shieldMeta.flaggedCount > 0
-                  ? `${shieldMeta.flaggedCount} flagged TON scam addresses checked locally before any network request.`
-                  : 'Checks addresses locally on your device before querying TON.'}
+                Checked locally on your device before querying TON.
               </p>
             </section>
           )}
@@ -1718,9 +1571,16 @@ export default function App() {
                     className="addr-copy"
                     style={{ padding: 2 }}
                     aria-label="Refresh balances"
-                    onClick={refreshLiveBalances}
+                    onClick={() => {
+                      haptic('light');
+                      refreshLiveBalances();
+                      if (isTestnet) scanLiveRegistry();
+                    }}
                   >
-                    <RefreshCw size={12} />
+                    <RefreshCw
+                      size={12}
+                      className={refreshing || scanningRegistry ? 'spin' : undefined}
+                    />
                   </button>
                 </div>
               </div>
@@ -1830,57 +1690,6 @@ export default function App() {
                 </div>
               )}
 
-              {/* Live On-Chain Registry Scanner Bar (Web Worker) */}
-              <div className="sheet" style={{ marginBottom: 14, padding: '12px 14px' }}>
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 10,
-                  }}
-                >
-                  <div>
-                    <div
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 6,
-                        fontSize: 13,
-                        fontWeight: 600,
-                      }}
-                    >
-                      <Radar size={14} color={isTestnet ? 'var(--ok)' : 'var(--ink-dim)'} />
-                      <span>
-                        {isTestnet ? 'Live Testnet Registry' : 'Registry (Testnet only)'}
-                      </span>
-                    </div>
-                    <div className="list-muted" style={{ fontSize: 11.5, marginTop: 2 }}>
-                      {registryStatus ||
-                        (isTestnet
-                          ? `Contract ${shortAddr(TESTNET_REGISTRY_ADDRESS)} · 65B WASM Worker`
-                          : 'Switch to Testnet to scan live on-chain announcements')}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-compact"
-                    disabled={scanningRegistry}
-                    onClick={() => {
-                      haptic('light');
-                      if (!isTestnet) {
-                        setIsTestnet(true);
-                      } else {
-                        scanLiveRegistry();
-                      }
-                    }}
-                  >
-                    <RefreshCw size={12} />
-                    {scanningRegistry ? 'Scanning…' : isTestnet ? 'Scan' : 'Testnet'}
-                  </button>
-                </div>
-              </div>
-
               {/* Sliding Segmented Control */}
               <div className="segmented" role="tablist">
                 <div className={`segmented-thumb ${subTab === 'burners' ? 'right' : ''}`} />
@@ -1954,15 +1763,6 @@ export default function App() {
                               Send
                             </button>
                           )}
-                          <button
-                            type="button"
-                            className="icon-btn"
-                            title="Refresh this address only"
-                            aria-label="Refresh this address only"
-                            onClick={() => refreshSingleBalance(inv.non_bounceable)}
-                          >
-                            <RefreshCw size={13} />
-                          </button>
                           {!keys.watchOnly && (
                             <button
                               type="button"
@@ -2079,7 +1879,7 @@ export default function App() {
                 </div>
               )}
 
-              {/* Trusted 2-of-3 Backup, Restore & Network */}
+              {/* Backup & Security */}
               <button
                 type="button"
                 className="disclosure-btn"
@@ -2090,7 +1890,7 @@ export default function App() {
               >
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
                   <Users size={15} />
-                  Trusted backup &amp; network
+                  Backup &amp; security
                 </span>
                 {backupOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
               </button>
@@ -2129,7 +1929,7 @@ export default function App() {
                       <div className="share-card">
                         <div>
                           <div style={{ fontWeight: 500, fontSize: 13.5 }}>Key 1 · This phone</div>
-                          <div className="list-muted">{storageMode}</div>
+                          <div className="list-muted">Saved on this device</div>
                         </div>
                         <button
                           type="button"
@@ -2250,38 +2050,6 @@ export default function App() {
                         }}
                       >
                         {isTestnet ? 'Testnet' : 'Mainnet'}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="sheet" style={{ marginTop: 12, padding: '12px 14px' }}>
-                    <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 4 }}>
-                      Custom TONAPI / RPC endpoint (optional)
-                    </div>
-                    <p style={{ fontSize: 11.5, color: 'var(--ink-dim)', margin: '0 0 8px' }}>
-                      Route balance &amp; registry calls through your own opentonapi proxy for
-                      stronger RPC privacy.
-                    </p>
-                    <div style={{ display: 'flex', gap: 8 }}>
-                      <input
-                        className="field"
-                        style={{ flex: 1, fontSize: 12.5, padding: '8px 10px' }}
-                        placeholder="https://your-opentonapi-proxy.example"
-                        value={customRpcInput}
-                        onChange={(e) => setCustomRpcInput(e.target.value)}
-                      />
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-compact"
-                        onClick={() => {
-                          setCustomRpcBase(customRpcInput);
-                          haptic('success');
-                          showToast(
-                            customRpcInput.trim() ? 'Custom RPC saved' : 'Reset to default TONAPI'
-                          );
-                        }}
-                      >
-                        Save
                       </button>
                     </div>
                   </div>
