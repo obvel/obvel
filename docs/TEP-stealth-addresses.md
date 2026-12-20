@@ -48,15 +48,15 @@ Standard RFC 8032 Ed25519 expands a 32-byte seed via SHA-512 and applies bit-cla
 Crucially, RFC 8032 verification — and TON TVM's `CHKSIGNU` opcode — **never checks seed clamping**. It verifies only:
 
 ```math
-S \cdot G = R + k \cdot A \qquad \text{where } k = \operatorname{SHA-512}(R \parallel A \parallel M) \bmod L, \quad 0 \le S < L
+S \cdot G = R + k \cdot A \qquad \text{where } k = \text{SHA-512}(R \parallel A \parallel M) \bmod L, \quad 0 \le S < L
 ```
 
 Implementations **MUST** sign with the raw canonical scalar $`a_{\text{stealth}}`$ using deterministic domain-separated nonce generation:
 
 1. Validate $`s_{\text{spend}} \in [1, L-1]`$, $`t \in [1, L-1]`$ (strictly canonical little-endian 32-byte encoding; implementations **MUST** reject scalars $`\ge L`$ or $`0`$), and compute $`a_{\text{stealth}} = (s_{\text{spend}} + t) \bmod L`$ (abort if $`a_{\text{stealth}} = 0`$).
-2. Deterministic nonce prefix: $`\text{prefix} = \operatorname{SHA-512}(\texttt{DOMAIN\_NONCE} \parallel s_{\text{spend}} \parallel t)[0..32]`$.
-3. Nonce scalar and commitment: $`r_{\text{sig}} = \operatorname{SHA-512}(\text{prefix} \parallel M) \bmod L`$, $`R = r_{\text{sig}} \cdot G`$.
-4. Challenge and response: $`k = \operatorname{SHA-512}(R \parallel P_{\text{stealth}} \parallel M) \bmod L`$, $`S = (r_{\text{sig}} + k \cdot a_{\text{stealth}}) \bmod L`$.
+2. Deterministic nonce prefix: $`\text{prefix} = \text{SHA-512}(\texttt{DOMAIN\_NONCE} \parallel s_{\text{spend}} \parallel t)[0..32]`$.
+3. Nonce scalar and commitment: $`r_{\text{sig}} = \text{SHA-512}(\text{prefix} \parallel M) \bmod L`$, $`R = r_{\text{sig}} \cdot G`$.
+4. Challenge and response: $`k = \text{SHA-512}(R \parallel P_{\text{stealth}} \parallel M) \bmod L`$, $`S = (r_{\text{sig}} + k \cdot a_{\text{stealth}}) \bmod L`$.
 
 The resulting 64-byte signature $`(R \parallel S)`$ passes strict RFC 8032 verification (`ed25519-dalek::verify_strict`), `@ton/crypto::signVerify`, and TON TVM `CHKSIGNU` with zero smart-contract changes.
 
@@ -82,8 +82,8 @@ Every 32-byte compressed Ed25519 point $`P`$ accepted as `P_spend`, `P_view`, `R
 
 ### 5.3 Master Keys & Stealth Meta-Address
 Given a 32-byte CSPRNG master seed $`\sigma`$:
-- Spend scalar: $`s_{\text{spend}} = \operatorname{SHA-512}(\texttt{DOMAIN\_MASTER\_SPEND} \parallel \sigma) \bmod L`$ (reject if $`0`$)
-- View scalar: $`s_{\text{view}} = \operatorname{SHA-512}(\texttt{DOMAIN\_MASTER\_VIEW} \parallel \sigma) \bmod L`$ (reject if $`0`$)
+- Spend scalar: $`s_{\text{spend}} = \text{SHA-512}(\texttt{DOMAIN\_MASTER\_SPEND} \parallel \sigma) \bmod L`$ (reject if $`0`$)
+- View scalar: $`s_{\text{view}} = \text{SHA-512}(\texttt{DOMAIN\_MASTER\_VIEW} \parallel \sigma) \bmod L`$ (reject if $`0`$)
 - Public keys: $`P_{\text{spend}} = s_{\text{spend}} \cdot G`$, $`P_{\text{view}} = s_{\text{view}} \cdot G`$
 
 **Wire Format (`StealthMetaAddress`):**
@@ -98,9 +98,9 @@ Given recipient `StealthMetaAddress` $`(P_{\text{spend}}, P_{\text{view}})`$ and
 2. Sample uniform 64 random bytes from a CSPRNG, reduce wide mod $`L`$ to $`r \in [1, L-1]`$ (retry if $`r = 0`$), compute $`R_{\text{eph}} = r \cdot G`$.
 3. Compute shared point $`S = r \cdot P_{\text{view}}`$.
 4. Compute domain-separated 64-byte shared secret binding all public keys (preventing key-substitution attacks):
-   $`\text{ss} = \operatorname{SHA-512}(\texttt{DOMAIN\_ECDH} \parallel S \parallel R_{\text{eph}} \parallel P_{\text{spend}} \parallel P_{\text{view}})`$.
+   $`\text{ss} = \text{SHA-512}(\texttt{DOMAIN\_ECDH} \parallel S \parallel R_{\text{eph}} \parallel P_{\text{spend}} \parallel P_{\text{view}})`$.
 5. Extract 1-byte view tag: $`\text{view\_tag} = \text{ss}[0]`$.
-6. Compute scalar tweak: $`t = \operatorname{SHA-512}(\texttt{DOMAIN\_TWEAK} \parallel \text{ss}) \bmod L`$ (retry from step 2 if $`t = 0`$).
+6. Compute scalar tweak: $`t = \text{SHA-512}(\texttt{DOMAIN\_TWEAK} \parallel \text{ss}) \bmod L`$ (retry from step 2 if $`t = 0`$).
 7. Compute stealth public key: $`P_{\text{stealth}} = P_{\text{spend}} + t \cdot G`$ and validate per §5.2.
 8. Derive TON `WalletContractV5R1` address (§6) with `public_key = P_stealth`.
 9. Transfer TON or Jettons to the **non-bounceable** stealth address (`UQ...` Mainnet / `0Q...` Testnet) and emit announcement `(schemeId=1, viewTag, R_eph, stealthAddrHash)`.
