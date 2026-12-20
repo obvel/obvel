@@ -23,12 +23,13 @@ import {
   TEP74_TRANSFER_OPCODE,
   verifyRelayerMessagesBeforeSign,
 } from '../../sdk/typescript/src/gasless-guard.mjs';
+import { resolveTonapiBase } from './tonapi';
 
 export const USDT_MASTER_MAINNET = 'EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs';
 export const USDT_MASTER_TESTNET = 'kQD0GKBM8ZbryVk2aESmzfU6b9b_8era_IkvBSELujFZPsyy';
 
 function apiBase(isTestnet: boolean): string {
-  return isTestnet ? 'https://testnet.tonapi.io' : 'https://tonapi.io';
+  return resolveTonapiBase(isTestnet);
 }
 
 export interface StealthBalances {

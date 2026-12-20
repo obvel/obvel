@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type PointerEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
 import QRCode from 'qrcode';
 import { useTonAddress, useTonConnectUI } from '@tonconnect/ui-react';
 import {
@@ -21,6 +21,9 @@ import {
   ChevronDown,
   ChevronUp,
   Link2,
+  Eye,
+  ExternalLink,
+  AlertTriangle,
 } from 'lucide-react';
 import { toNano } from '@ton/core';
 import wasmUrl from './wasm/stealth_wasm_bg.wasm?url';
@@ -42,7 +45,12 @@ import {
   secureSet,
   shareInTelegram,
 } from './telegram';
-import { fetchLiveAccount, type LiveAccountInfo } from './tonapi';
+import {
+  fetchLiveAccount,
+  getCustomRpcBase,
+  setCustomRpcBase,
+  type LiveAccountInfo,
+} from './tonapi';
 import {
   fetchStealthWalletBalances,
   withdrawStealthWallet,
@@ -54,6 +62,14 @@ import {
   fetchLiveRegistryEvents,
 } from './registry';
 import { scanPackedInWorker } from './scannerClient';
+import {
+  WATCH_ONLY_PREFIX,
+  decodeWatchOnlyBundle,
+  encodeWatchOnlyBundle,
+  isRepeatWithdrawalDestination,
+  pollAddressesSequentially,
+  recordWithdrawalDestination,
+} from './privacyGuards';
 
 type Tab = 'receive' | 'send' | 'check' | 'balance';
 type BalanceSubTab = 'payments' | 'burners';
@@ -62,6 +78,7 @@ interface KeyBundle {
   meta_address: string;
   spend_scalar_hex: string;
   view_scalar_hex: string;
+  watchOnly?: boolean;
 }
 
 interface StealthPayment {
@@ -138,9 +155,14 @@ export default function App() {
   const [subTab, setSubTab] = useState<BalanceSubTab>('payments');
   const [ready, setReady] = useState(false);
   const [bootError, setBootError] = useState<string | null>(null);
+  const [bootNonce, setBootNonce] = useState(0);
   const [isTestnet, setIsTestnet] = useState(false);
+  const [inTelegram, setInTelegram] = useState(false);
+  const [ephemeralNoticeDismissed, setEphemeralNoticeDismissed] = useState(false);
   const [storageMode, setStorageMode] = useState('');
+  const [customRpcInput, setCustomRpcInput] = useState(() => getCustomRpcBase());
   const [toast, setToast] = useState<string | null>(null);
+  const pollAbortRef = useRef<AbortController | null>(null);
 
   const [keys, setKeys] = useState<KeyBundle | null>(null);
   const [bloomBytes, setBloomBytes] = useState<Uint8Array | null>(null);
@@ -195,6 +217,9 @@ export default function App() {
     gasless: boolean;
   } | null>(null);
   const [withdrawErr, setWithdrawErr] = useState<string | null>(null);
+  const [withdrawRepeatDest, setWithdrawRepeatDest] = useState(false);
+  const [withdrawScamDest, setWithdrawScamDest] = useState(false);
+  const [withdrawAckConsolidation, setWithdrawAckConsolidation] = useState(false);
 
   const [burners, setBurners] = useState<BurnerPocket[]>([]);
   const [burnerCap, setBurnerCap] = useState('30');
@@ -239,7 +264,9 @@ export default function App() {
   // Boot core silently
   useEffect(() => {
     const env = initTelegramEnv();
+    setInTelegram(env.inTelegram);
     setStorageMode(env.storageMode);
+    setBootError(null);
 
     let cancelled = false;
     (async () => {
@@ -273,7 +300,11 @@ export default function App() {
         if (keyRead.status === 'found') {
           try {
             const parsed = JSON.parse(keyRead.value) as KeyBundle;
-            if (parsed.meta_address && parsed.spend_scalar_hex && parsed.view_scalar_hex) {
+            if (
+              parsed.meta_address &&
+              parsed.view_scalar_hex &&
+              (parsed.watchOnly || parsed.spend_scalar_hex)
+            ) {
               bundle = parsed;
             } else {
               throw new Error('Stored key bundle is corrupted; refusing to overwrite existing keys.');
@@ -350,7 +381,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [bootNonce]);
 
   // Render QR code for active private address
   useEffect(() => {
@@ -375,24 +406,67 @@ export default function App() {
     [burners, isTestnet]
   );
 
-  // Poll real on-chain TON + USDT balances for both private invoices and active burners
+  // Poll real on-chain TON + USDT balances sequentially with shuffled random jitter
+  // (eliminates simultaneous Promise.all burst correlation; cancels cleanly on unmount/tab switch)
   const refreshLiveBalances = useCallback(async () => {
-    const addrs = [
-      ...netInvoices.slice(0, 6).map((i) => i.non_bounceable),
-      ...netBurners.slice(0, 6).map((b) => b.non_bounceable),
-    ];
+    const addrs = Array.from(
+      new Set([
+        ...netInvoices.slice(0, 6).map((i) => i.non_bounceable),
+        ...netBurners.slice(0, 6).map((b) => b.non_bounceable),
+      ])
+    );
     if (addrs.length === 0) return;
+
+    pollAbortRef.current?.abort();
+    const controller = new AbortController();
+    pollAbortRef.current = controller;
 
     setRefreshing(true);
     try {
-      const entries = await Promise.all(
-        addrs.map(async (addr) => [addr, await fetchStealthWalletBalances(addr, isTestnet)])
+      await pollAddressesSequentially(
+        addrs,
+        (addr) => fetchStealthWalletBalances(addr, isTestnet),
+        (addr, bal) => {
+          setBalances((prev) => ({ ...prev, [addr]: bal }));
+        },
+        controller.signal
       );
-      setBalances((prev) => ({ ...prev, ...Object.fromEntries(entries) }));
     } finally {
-      setRefreshing(false);
+      if (!controller.signal.aborted) {
+        setRefreshing(false);
+      }
     }
   }, [netInvoices, netBurners, isTestnet]);
+
+  const refreshSingleBalance = useCallback(
+    async (addr: string) => {
+      haptic('light');
+      const bal = await fetchStealthWalletBalances(addr, isTestnet);
+      setBalances((prev) => ({ ...prev, [addr]: bal }));
+      showToast('Balance updated');
+    },
+    [isTestnet]
+  );
+
+  // Check withdraw destination against local scam Bloom filter & salted anti-consolidation history
+  useEffect(() => {
+    let active = true;
+    setWithdrawAckConsolidation(false);
+    const dest = withdrawDest.trim();
+    if (!withdrawTarget || !dest || !isValidTonAddress(dest)) {
+      setWithdrawRepeatDest(false);
+      setWithdrawScamDest(false);
+      return;
+    }
+    const flagged = Boolean(bloomBytes && check_scam_bloom(bloomBytes, dest));
+    setWithdrawScamDest(flagged);
+    isRepeatWithdrawalDestination(dest).then((repeat) => {
+      if (active) setWithdrawRepeatDest(repeat);
+    });
+    return () => {
+      active = false;
+    };
+  }, [withdrawDest, withdrawTarget, bloomBytes]);
 
   // Live derive one-time stealth W5 address whenever sender pastes a valid `st:ton:...` meta-address
   const rerollSendDerivation = useCallback(
@@ -410,7 +484,13 @@ export default function App() {
         setSendMetaErr(null);
       } catch {
         setSendDerived(null);
-        setSendMetaErr('Invalid st:ton: stealth meta-address');
+        if (isValidTonAddress(trimmed)) {
+          setSendMetaErr(
+            'That looks like a standard TON address. Paste a recipient st:ton: private ID to send privately.'
+          );
+        } else {
+          setSendMetaErr('Invalid st:ton: stealth meta-address');
+        }
       }
     },
     [ready]
@@ -641,6 +721,11 @@ export default function App() {
 
     // Real on-chain sweep to a brand-new private stealth address before burning
     if (!keys) return;
+    if (keys.watchOnly || !keys.spend_scalar_hex) {
+      showToast('Watch-only mode — spend key not on this device');
+      haptic('warning');
+      return;
+    }
     setWithdrawErr(null);
     setWithdrawing(true);
     haptic('medium');
@@ -693,6 +778,11 @@ export default function App() {
 
   const handleGenerateReceipt = async (inv: SavedInvoice) => {
     if (!keys) return;
+    if (keys.watchOnly || !keys.spend_scalar_hex) {
+      showToast('Watch-only mode cannot sign payment receipts');
+      haptic('warning');
+      return;
+    }
     haptic('medium');
     const matches = scan_announcements_batch(
       keys.meta_address,
@@ -735,7 +825,10 @@ export default function App() {
   };
 
   const handleSplitBackup = () => {
-    if (!keys) return;
+    if (!keys || keys.watchOnly || !keys.spend_scalar_hex) {
+      showToast('Watch-only vaults have no spend key to split');
+      return;
+    }
     haptic('medium');
     const generated = split_recovery_shares(
       keys.spend_scalar_hex,
@@ -748,13 +841,28 @@ export default function App() {
   const handleRestoreVault = async () => {
     const a = restoreShareA.trim();
     const b = restoreShareB.trim();
-    if (!a || !b) {
-      setRestoreErr('Paste any 2 recovery keys.');
+    if (!a) {
+      setRestoreErr('Paste 2 recovery keys (obvel-key-…) or a watch-only key (obvel-view:…).');
       return;
     }
     setRestoreErr(null);
     try {
-      const recovered = combine_recovery_shares([a, b]) as KeyBundle;
+      let recovered: KeyBundle;
+      if (a.startsWith(WATCH_ONLY_PREFIX)) {
+        const wo = decodeWatchOnlyBundle(a);
+        recovered = {
+          meta_address: wo.meta_address,
+          view_scalar_hex: wo.view_scalar_hex,
+          spend_scalar_hex: '',
+          watchOnly: true,
+        };
+      } else {
+        if (!b) {
+          setRestoreErr('Paste both recovery keys (any 2 of 3).');
+          return;
+        }
+        recovered = combine_recovery_shares([a, b]) as KeyBundle;
+      }
       await secureSet(KEYS_STORAGE, JSON.stringify(recovered));
       setKeys(recovered);
       setShares(null);
@@ -773,12 +881,12 @@ export default function App() {
       setActiveInvoice(nextInv);
       persistInvoices([nextInv]);
       haptic('success');
-      showToast('Vault restored');
+      showToast(recovered.watchOnly ? 'Watch-only vault imported' : 'Vault restored');
       if (isTestnet) {
         scanLiveRegistry(recovered, true);
       }
     } catch {
-      setRestoreErr('Could not restore — check that both keys are valid and distinct.');
+      setRestoreErr('Could not restore — check that keys are valid and distinct.');
       haptic('error');
     }
   };
@@ -898,9 +1006,26 @@ export default function App() {
 
   const handleWithdrawSubmit = async () => {
     if (!keys || !withdrawTarget) return;
+    if (keys.watchOnly || !keys.spend_scalar_hex) {
+      setWithdrawErr('Watch-only mode: import your 2-of-3 recovery keys to spend funds.');
+      haptic('warning');
+      return;
+    }
     const dest = withdrawDest.trim();
     if (!isValidTonAddress(dest)) {
       setWithdrawErr('Enter a valid destination TON address.');
+      haptic('warning');
+      return;
+    }
+    if (withdrawScamDest || (bloomBytes && check_scam_bloom(bloomBytes, dest))) {
+      setWithdrawErr('Blocked: destination matches a flagged TON scam/drainer address.');
+      haptic('error');
+      return;
+    }
+    if (withdrawRepeatDest && !withdrawAckConsolidation) {
+      setWithdrawErr(
+        'Please confirm the anti-consolidation warning below or choose a fresh destination address.'
+      );
       haptic('warning');
       return;
     }
@@ -940,11 +1065,13 @@ export default function App() {
         isTestnet,
       });
 
+      await recordWithdrawalDestination(dest);
       setWithdrawDone(res);
       setWithdrawTarget(null);
+      setWithdrawAckConsolidation(false);
       haptic('success');
       showToast(`Sent ${res.amountFormatted}`);
-      setTimeout(refreshLiveBalances, 4000);
+      setTimeout(() => refreshSingleBalance(withdrawTarget.non_bounceable), 4000);
     } catch (err) {
       setWithdrawErr(err instanceof Error ? err.message : 'Withdrawal failed.');
       haptic('error');
@@ -1028,8 +1155,20 @@ export default function App() {
 
       {bootError ? (
         <div className="verdict risk">
-          <div className="verdict-title">Could not start Obvel</div>
+          <div className="verdict-title">Could not unlock private vault</div>
           <p className="verdict-text">{bootError}</p>
+          <button
+            type="button"
+            className="btn btn-secondary btn-compact"
+            style={{ marginTop: 12 }}
+            onClick={() => {
+              haptic('light');
+              setBootNonce((n) => n + 1);
+            }}
+          >
+            <RefreshCw size={13} />
+            Retry unlock
+          </button>
         </div>
       ) : !ready ? (
         <div style={{ padding: '72px 0', textAlign: 'center', color: 'var(--ink-dim)' }}>
@@ -1037,6 +1176,48 @@ export default function App() {
         </div>
       ) : (
         <main>
+          {!inTelegram && !ephemeralNoticeDismissed && !keys?.watchOnly && (
+            <div
+              className="sheet"
+              style={{
+                marginBottom: 14,
+                padding: '10px 12px',
+                borderColor: 'rgba(245, 158, 11, 0.3)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+              }}
+            >
+              <div style={{ fontSize: 12, color: 'var(--ink-dim)', lineHeight: 1.4 }}>
+                <strong style={{ color: 'var(--warn)' }}>Browser RAM session</strong> — keys clear
+                on reload. Export a 2-of-3 backup before receiving funds.
+              </div>
+              <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-compact"
+                  style={{ fontSize: 11.5, padding: '5px 9px' }}
+                  onClick={() => {
+                    setTab('balance');
+                    setBackupOpen(true);
+                    setEphemeralNoticeDismissed(true);
+                  }}
+                >
+                  Backup
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label="Dismiss notice"
+                  onClick={() => setEphemeralNoticeDismissed(true)}
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* TAB 1: RECEIVE */}
           {tab === 'receive' && activeInvoice && (
             <section>
@@ -1525,6 +1706,7 @@ export default function App() {
                 <div className="balance-number">${totals.usdt.toFixed(2)}</div>
                 <div className="balance-sub">
                   <span>
+                    {keys.watchOnly && 'Watch-only · '}
                     {totals.ton > 0
                       ? `${totals.ton.toFixed(3)} TON · Private balance`
                       : isTestnet
@@ -1555,6 +1737,49 @@ export default function App() {
                     value={withdrawDest}
                     onChange={(e) => setWithdrawDest(e.target.value)}
                   />
+                  {withdrawScamDest && (
+                    <div className="verdict risk" style={{ marginTop: 10, padding: '10px 12px' }}>
+                      <div className="verdict-title" style={{ fontSize: 13 }}>
+                        <ShieldAlert size={15} color="var(--risk)" />
+                        <span>Flagged scam destination</span>
+                      </div>
+                      <p className="verdict-text" style={{ fontSize: 12, marginTop: 4 }}>
+                        This address is in the local TON scam index. Withdrawal is blocked to
+                        protect your funds.
+                      </p>
+                    </div>
+                  )}
+                  {withdrawRepeatDest && !withdrawScamDest && (
+                    <div className="verdict warn" style={{ marginTop: 10, padding: '10px 12px' }}>
+                      <div className="verdict-title" style={{ fontSize: 13 }}>
+                        <AlertTriangle size={15} color="var(--warn)" />
+                        <span>Privacy warning: consolidation</span>
+                      </div>
+                      <p className="verdict-text" style={{ fontSize: 12, marginTop: 4 }}>
+                        You previously withdrew another stealth payment to this destination.
+                        Sweeping multiple stealth wallets to one address links them publicly
+                        on-chain.
+                      </p>
+                      <label
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 8,
+                          marginTop: 8,
+                          fontSize: 12,
+                          color: 'var(--ink)',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={withdrawAckConsolidation}
+                          onChange={(e) => setWithdrawAckConsolidation(e.target.checked)}
+                        />
+                        <span>I understand — send to this same address anyway</span>
+                      </label>
+                    </div>
+                  )}
                   <p style={{ fontSize: 12.5, color: 'var(--ink-dim)', margin: '10px 0 14px' }}>
                     {balances[withdrawTarget.non_bounceable]?.usdtMicro > 0n
                       ? 'No TON needed — network fee is covered automatically from USDT.'
@@ -1569,7 +1794,11 @@ export default function App() {
                     <button
                       type="button"
                       className="btn btn-primary"
-                      disabled={withdrawing}
+                      disabled={
+                        withdrawing ||
+                        withdrawScamDest ||
+                        (withdrawRepeatDest && !withdrawAckConsolidation)
+                      }
                       onClick={handleWithdrawSubmit}
                     >
                       {withdrawing ? 'Sending…' : 'Send now'}
@@ -1709,8 +1938,8 @@ export default function App() {
                           <div className="list-muted">{shortAddr(inv.non_bounceable)}</div>
                         </div>
 
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                          {canWithdraw && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          {canWithdraw && !keys.watchOnly && (
                             <button
                               type="button"
                               className="btn btn-primary btn-compact"
@@ -1728,12 +1957,35 @@ export default function App() {
                           <button
                             type="button"
                             className="icon-btn"
-                            title="Copy payment receipt"
-                            aria-label="Copy payment receipt"
-                            onClick={() => handleGenerateReceipt(inv)}
+                            title="Refresh this address only"
+                            aria-label="Refresh this address only"
+                            onClick={() => refreshSingleBalance(inv.non_bounceable)}
                           >
-                            <FileCheck2 size={14} />
+                            <RefreshCw size={13} />
                           </button>
+                          {!keys.watchOnly && (
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              title="Copy payment receipt"
+                              aria-label="Copy payment receipt"
+                              onClick={() => handleGenerateReceipt(inv)}
+                            >
+                              <FileCheck2 size={14} />
+                            </button>
+                          )}
+                          {inv.txHash && (
+                            <a
+                              className="icon-btn"
+                              title="View on Tonviewer"
+                              aria-label="View on Tonviewer"
+                              href={`https://${inv.isTestnet ? 'testnet.' : ''}tonviewer.com/transaction/${inv.txHash}`}
+                              target="_blank"
+                              rel="noreferrer"
+                            >
+                              <ExternalLink size={13} />
+                            </a>
+                          )}
                           <div className="list-val" style={{ minWidth: 54 }}>
                             {refreshing && !b
                               ? '…'
@@ -1927,21 +2179,23 @@ export default function App() {
                   {restoreOpen && (
                     <div className="sheet">
                       <div style={{ fontWeight: 600, marginBottom: 10 }}>
-                        Restore from any 2 keys
+                        Restore vault or import watch-only
                       </div>
                       <input
                         className="field"
                         style={{ marginBottom: 8 }}
-                        placeholder="Paste first key (obvel-key-…)"
+                        placeholder="First key (obvel-key-…) or watch-only (obvel-view:…)"
                         value={restoreShareA}
                         onChange={(e) => setRestoreShareA(e.target.value)}
                       />
-                      <input
-                        className="field"
-                        placeholder="Paste second key (obvel-key-…)"
-                        value={restoreShareB}
-                        onChange={(e) => setRestoreShareB(e.target.value)}
-                      />
+                      {!restoreShareA.trim().startsWith(WATCH_ONLY_PREFIX) && (
+                        <input
+                          className="field"
+                          placeholder="Second key (obvel-key-…)"
+                          value={restoreShareB}
+                          onChange={(e) => setRestoreShareB(e.target.value)}
+                        />
+                      )}
                       {restoreErr && (
                         <div style={{ color: 'var(--risk)', fontSize: 13, marginTop: 8 }}>
                           {restoreErr}
@@ -1960,6 +2214,28 @@ export default function App() {
 
                   <div className="list" style={{ marginTop: 14 }}>
                     <div className="list-row">
+                      <div>
+                        <div style={{ fontSize: 13.5, fontWeight: 500 }}>Watch-only key</div>
+                        <div className="list-muted" style={{ fontSize: 11.5 }}>
+                          Safe for bots/accountants — cannot spend funds
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-compact"
+                        onClick={() => {
+                          const wo = encodeWatchOnlyBundle(
+                            keys.meta_address,
+                            keys.view_scalar_hex
+                          );
+                          copyText('watchonly', wo, 'Watch-only key copied (cannot spend)');
+                        }}
+                      >
+                        <Eye size={13} />
+                        {copied === 'watchonly' ? 'Copied' : 'Export'}
+                      </button>
+                    </div>
+                    <div className="list-row">
                       <span className="list-muted">Network</span>
                       <button
                         type="button"
@@ -1974,6 +2250,38 @@ export default function App() {
                         }}
                       >
                         {isTestnet ? 'Testnet' : 'Mainnet'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="sheet" style={{ marginTop: 12, padding: '12px 14px' }}>
+                    <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 4 }}>
+                      Custom TONAPI / RPC endpoint (optional)
+                    </div>
+                    <p style={{ fontSize: 11.5, color: 'var(--ink-dim)', margin: '0 0 8px' }}>
+                      Route balance &amp; registry calls through your own opentonapi proxy for
+                      stronger RPC privacy.
+                    </p>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <input
+                        className="field"
+                        style={{ flex: 1, fontSize: 12.5, padding: '8px 10px' }}
+                        placeholder="https://your-opentonapi-proxy.example"
+                        value={customRpcInput}
+                        onChange={(e) => setCustomRpcInput(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-compact"
+                        onClick={() => {
+                          setCustomRpcBase(customRpcInput);
+                          haptic('success');
+                          showToast(
+                            customRpcInput.trim() ? 'Custom RPC saved' : 'Reset to default TONAPI'
+                          );
+                        }}
+                      >
+                        Save
                       </button>
                     </div>
                   </div>

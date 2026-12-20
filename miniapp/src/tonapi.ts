@@ -18,9 +18,37 @@ export interface GaslessConfigInfo {
 }
 
 const USDT_MAINNET_RAW = '0:b113a994b5024a16719f69139328eb759596c38a25f59028b146fecdc3621dfe';
+const CUSTOM_RPC_STORAGE = 'obvel_custom_rpc_base';
+
+export function getCustomRpcBase(): string {
+  try {
+    return (localStorage.getItem(CUSTOM_RPC_STORAGE) ?? '').trim().replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+export function setCustomRpcBase(url: string): void {
+  const clean = url.trim().replace(/\/+$/, '');
+  try {
+    if (!clean) {
+      localStorage.removeItem(CUSTOM_RPC_STORAGE);
+    } else if (/^https:\/\/[^\s]+$/i.test(clean)) {
+      localStorage.setItem(CUSTOM_RPC_STORAGE, clean);
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function resolveTonapiBase(isTestnet: boolean): string {
+  const custom = getCustomRpcBase();
+  if (custom) return custom;
+  return isTestnet ? 'https://testnet.tonapi.io' : 'https://tonapi.io';
+}
 
 function apiBase(isTestnet: boolean): string {
-  return isTestnet ? 'https://testnet.tonapi.io' : 'https://tonapi.io';
+  return resolveTonapiBase(isTestnet);
 }
 
 export async function fetchLiveAccount(

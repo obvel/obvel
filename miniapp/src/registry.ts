@@ -4,6 +4,7 @@
 // the canonical 65-byte compact binary format for off-main-thread WASM Web Worker scanning.
 
 import { Cell, beginCell } from '@ton/core';
+import { resolveTonapiBase } from './tonapi';
 
 export const TESTNET_REGISTRY_ADDRESS = 'kQBY5v2gLeGMWaE2vx7XQpXLrP9HRfsjNmnP6sfrBIrmIm4q';
 export const TESTNET_REGISTRY_RAW =
@@ -90,7 +91,7 @@ export async function fetchLiveRegistryEvents(params: {
   }
 
   const limit = Math.min(Math.max(params.limit ?? 100, 1), 100);
-  const url = `https://testnet.tonapi.io/v2/blockchain/accounts/${encodeURIComponent(
+  const url = `${resolveTonapiBase(true)}/v2/blockchain/accounts/${encodeURIComponent(
     TESTNET_REGISTRY_RAW
   )}/transactions?limit=${limit}`;
 

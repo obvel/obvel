@@ -92,41 +92,65 @@ async function runImplementedClientRpcTraceExperiment() {
     );
   }
 
-  // Adversary algorithm: cluster all addresses requested from same IP within a 500ms burst window
-  const clustersByIp = new Map();
-  for (const entry of logs) {
-    if (!clustersByIp.has(entry.ip)) clustersByIp.set(entry.ip, new Set());
-    clustersByIp.get(entry.ip).add(entry.addr);
+  // Adversary A (500ms burst-window clustering, matching legacy Promise.all vs new 350-900ms jittered sequential):
+  // Also evaluate Adversary B (session-long IP clustering, proving jitter alone does NOT defeat same-IP correlation without custom RPC/Tor!)
+  function evalBurstWindow(entries, windowMs) {
+    const byIp = new Map();
+    for (const e of entries) {
+      if (!byIp.has(e.ip)) byIp.set(e.ip, []);
+      byIp.get(e.ip).push(e);
+    }
+    const clusterOf = new Map();
+    let cid = 0;
+    for (const list of byIp.values()) {
+      list.sort((a, b) => a.tsMs - b.tsMs);
+      let prevTs = -Infinity;
+      for (const item of list) {
+        if (item.tsMs - prevTs > windowMs) cid++;
+        clusterOf.set(item.addr, cid);
+        prevTs = item.tsMs;
+      }
+      cid++;
+    }
+    const all = [...groundTruthOwner.keys()];
+    let tp = 0, fp = 0, fn = 0;
+    for (let i = 0; i < all.length; i++) {
+      for (let j = i + 1; j < all.length; j++) {
+        const sameTruth = groundTruthOwner.get(all[i]) === groundTruthOwner.get(all[j]);
+        const samePred = clusterOf.get(all[i]) === clusterOf.get(all[j]);
+        if (samePred && sameTruth) tp++;
+        else if (samePred && !sameTruth) fp++;
+        else if (!samePred && sameTruth) fn++;
+      }
+    }
+    return prf(tp, fp, fn);
   }
 
-  // Evaluate pairwise same-owner prediction against ground truth across all address pairs
-  const allAddrs = [...groundTruthOwner.keys()];
-  const predictedCluster = new Map();
-  let cid = 0;
-  for (const set of clustersByIp.values()) {
-    for (const a of set) predictedCluster.set(a, cid);
-    cid++;
-  }
-
-  let tp = 0, fp = 0, fn = 0;
-  for (let i = 0; i < allAddrs.length; i++) {
-    for (let j = i + 1; j < allAddrs.length; j++) {
-      const sameTruth = groundTruthOwner.get(allAddrs[i]) === groundTruthOwner.get(allAddrs[j]);
-      const samePred = predictedCluster.get(allAddrs[i]) === predictedCluster.get(allAddrs[j]);
-      if (samePred && sameTruth) tp++;
-      else if (samePred && !sameTruth) fp++;
-      else if (!samePred && sameTruth) fn++;
+  // Generate jittered sequential trace (350-900ms spacing, matching `pollAddressesSequentially`)
+  const jitteredLogs = [];
+  let jClock = 1766000000000;
+  for (const user of users) {
+    jClock += 5000;
+    for (let k = 0; k < user.addrs.length; k++) {
+      if (k > 0) jClock += 350 + Math.floor(rand() * 550);
+      jitteredLogs.push({ ip: user.ip, addr: user.addrs[k], tsMs: jClock });
     }
   }
+
+  const legacyBurst500ms = evalBurstWindow(logs, 500);
+  const jitteredBurst500ms = evalBurstWindow(jitteredLogs, 500);
+  const sameIpSessionLong = evalBurstWindow(jitteredLogs, 600_000);
 
   return {
     classification: 'EMPIRICAL_CLIENT_TRACE',
     requestsObserved: logs.length,
     users: NUM_USERS,
     addrsPerUser: ADDRS_PER_USER,
-    attackerPairwiseClustering: prf(tp, fp, fn),
+    attackerPairwiseClustering: legacyBurst500ms,
+    jitteredSequential500msWindow: jitteredBurst500ms,
+    jitteredSameIpSessionLong: sameIpSessionLong,
     finding:
-      'The currently implemented Mini App polling pattern leaks 100% of polled stealth addresses to the RPC operator via burst-IP correlation.',
+      'Replacing Promise.all with 350-900ms shuffled sequential polling drops 500ms burst-window F1, while session-long same-IP correlation remains F1=1.0 unless routed through a user-controlled custom RPC/proxy or Tor.',
   };
 }
 
