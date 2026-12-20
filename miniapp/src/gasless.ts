@@ -32,6 +32,28 @@ function apiBase(isTestnet: boolean): string {
   return resolveTonapiBase(isTestnet);
 }
 
+/**
+ * Resolves the gasless relayer base URL:
+ * Uses custom `VITE_OBVEL_RELAYER_URL` (or `localStorage.obvel_relayer_url`) when set,
+ * otherwise falls back to TONAPI (`/v2/gasless/*`).
+ */
+export function resolveGaslessBase(isTestnet: boolean): { base: string; isCustomRelayer: boolean } {
+  try {
+    const custom = localStorage.getItem('obvel_relayer_url')?.trim();
+    if (custom && /^https?:\/\//i.test(custom)) {
+      return { base: custom.replace(/\/+$/, ''), isCustomRelayer: true };
+    }
+  } catch {
+    // ignore
+  }
+  const envUrl = (import.meta as { env?: Record<string, string | undefined> }).env
+    ?.VITE_OBVEL_RELAYER_URL?.trim();
+  if (envUrl && /^https?:\/\//i.test(envUrl)) {
+    return { base: envUrl.replace(/\/+$/, ''), isCustomRelayer: true };
+  }
+  return { base: apiBase(isTestnet), isCustomRelayer: false };
+}
+
 export interface JettonHolding {
   masterRaw: string;
   walletAddress: string;
@@ -53,13 +75,15 @@ export interface StealthBalances {
   seqno: number;
 }
 
-const gaslessMastersCache: { mainnet?: Set<string> } = {};
+const gaslessMastersCache: { mainnet?: Set<string>; testnet?: Set<string> } = {};
 
 async function getGaslessMasters(isTestnet: boolean): Promise<Set<string>> {
-  if (isTestnet) return new Set();
-  if (gaslessMastersCache.mainnet) return gaslessMastersCache.mainnet;
+  const { base, isCustomRelayer } = resolveGaslessBase(isTestnet);
+  if (isTestnet && !isCustomRelayer) return new Set();
+  const key = isTestnet ? 'testnet' : 'mainnet';
+  if (gaslessMastersCache[key]) return gaslessMastersCache[key]!;
   try {
-    const res = await fetch(`${apiBase(false)}/v2/gasless/config`);
+    const res = await fetch(`${base}/v2/gasless/config`);
     if (res.ok) {
       const data = (await res.json()) as { gas_jettons?: Array<{ master_id?: string }> };
       const set = new Set<string>(
@@ -67,13 +91,15 @@ async function getGaslessMasters(isTestnet: boolean): Promise<Set<string>> {
           .map((j) => (j.master_id ?? '').toLowerCase())
           .filter(Boolean)
       );
-      gaslessMastersCache.mainnet = set;
+      gaslessMastersCache[key] = set;
       return set;
     }
   } catch {
-    // fall back to known USDT master
+    // fall back to known USDT master on Mainnet
   }
-  return new Set([Address.parse(USDT_MASTER_MAINNET).toRawString().toLowerCase()]);
+  return isTestnet
+    ? new Set()
+    : new Set([Address.parse(USDT_MASTER_MAINNET).toRawString().toLowerCase()]);
 }
 
 function formatJettonUnits(amount: bigint, decimals: number): string {
@@ -294,8 +320,11 @@ export async function withdrawStealthWallet(params: {
   };
 
   const base = apiBase(isTestnet);
+  const { base: gaslessBase, isCustomRelayer } = resolveGaslessBase(isTestnet);
   const needsInit = balances.status !== 'active';
-  const usdtMasterRaw = Address.parse(USDT_MASTER_MAINNET).toRawString().toLowerCase();
+  const usdtMasterRaw = Address.parse(
+    isTestnet ? USDT_MASTER_TESTNET : USDT_MASTER_MAINNET
+  ).toRawString().toLowerCase();
 
   // Path A: TEP-74 Jetton withdrawal (USDT, cbBTC, NOT, DOGS, CATI, or any TEP-74 token)
   const targetJetton = balances.jettons[0] ?? null;
@@ -303,8 +332,8 @@ export async function withdrawStealthWallet(params: {
     const senderJettonWallet = Address.parse(targetJetton.walletAddress);
     const isUsdt = targetJetton.masterRaw === usdtMasterRaw;
 
-    // Path A1: Gasless W5 relay for any Mainnet gasless-supported jetton (13 tokens on TONAPI)
-    if (!isTestnet && targetJetton.gaslessSupported) {
+    // Path A1: Gasless W5 relay (Mainnet TONAPI or custom Obvel HTTP Relayer on Mainnet/Testnet)
+    if ((!isTestnet || isCustomRelayer) && targetJetton.gaslessSupported) {
       const maxCommission = isUsdt
         ? MAX_GASLESS_COMMISSION_MICRO_USDT
         : targetJetton.balance > 5n
@@ -313,7 +342,7 @@ export async function withdrawStealthWallet(params: {
 
       const probeBoc = buildRelaxedJettonTransferBocHex(senderJettonWallet, 1n, destAddr);
       const probeEstimate = await requestGaslessEstimate(
-        base,
+        gaslessBase,
         targetJetton.masterRaw,
         wallet.address.toRawString(),
         stealthPubkeyHex,
@@ -331,7 +360,7 @@ export async function withdrawStealthWallet(params: {
 
       let netAmount = targetJetton.balance - estimatedCommission;
       let estimate = await requestGaslessEstimate(
-        base,
+        gaslessBase,
         targetJetton.masterRaw,
         wallet.address.toRawString(),
         stealthPubkeyHex,
@@ -345,7 +374,7 @@ export async function withdrawStealthWallet(params: {
         }
         netAmount = targetJetton.balance - secondCommission;
         estimate = await requestGaslessEstimate(
-          base,
+          gaslessBase,
           targetJetton.masterRaw,
           wallet.address.toRawString(),
           stealthPubkeyHex,
@@ -384,7 +413,7 @@ export async function withdrawStealthWallet(params: {
       });
 
       const signedBodyHex = signedBody.toBoc().toString('hex');
-      const sendRes = await fetch(`${base}/v2/gasless/send`, {
+      const sendRes = await fetch(`${gaslessBase}/v2/gasless/send`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
