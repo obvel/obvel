@@ -7,11 +7,12 @@
 <br />
 
 [![CI](https://github.com/obvel/obvel/actions/workflows/ci.yml/badge.svg)](https://github.com/obvel/obvel/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/%40obvel%2Fsdk?label=%40obvel%2Fsdk&color=0098EA)](https://www.npmjs.com/package/@obvel/sdk)
 [![MIT License](https://img.shields.io/badge/license-MIT-111318.svg)](LICENSE)
 
 **Obvel** generates fresh one-time **TON `WalletContractV5R1` (W5)** stealth addresses for every incoming payment — non-custodial, zero pooled TVL, inline TEP-74 `forward_payload` announcements, and gasless Jetton withdrawals.
 
-Live App: **https://obvel.xyz** · Telegram: **[@obvelxyz_bot](https://t.me/obvelxyz_bot/app)** · [Draft TEP](docs/TEP-stealth-addresses.md) · [Proofs & Testnet TXs](docs/EVIDENCE.md) · [Security](SECURITY.md)
+Live App: **https://obvel.xyz** · Telegram: **[@obvelxyz_bot](https://t.me/obvelxyz_bot/app)** · [TON App](https://ton.app/utilities/obvel?id=6488) · [Draft TEP](docs/TEP-stealth-addresses.md) · [Proofs & Testnet TXs](docs/EVIDENCE.md) · [Security](SECURITY.md)
 
 > `v0.1.0-alpha` — pre-audit software. Testnet verified; do not route Mainnet funds you cannot afford to lose.
 
@@ -40,8 +41,12 @@ npm run test:formal  # Lean 4 v4.16.0 (6 theorems) + Kani 0.68.0 (5 harnesses)
 
 ## SDK Quickstart
 
+```bash
+npm install @obvel/sdk
+```
+
 ```js
-import { ObvelSDK, encodeInlineStealthPayload, decodeInlineStealthPayload, packAnnouncementsCompact } from './sdk/typescript/src/index.mjs';
+import { ObvelSDK, encodeInlineStealthPayload, decodeInlineStealthPayload, packAnnouncementsCompact } from '@obvel/sdk';
 
 const sdk = await ObvelSDK.loadNode();
 const recipient = sdk.createSession();
