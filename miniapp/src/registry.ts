@@ -18,6 +18,56 @@ export const TEP74_TRANSFER_OPCODE = 0x0f8a7ea5;
 export const COMPACT_RECORD_BYTES = 65;
 export const MAX_METADATA_BYTES = 48; // 384 bits (enforced on-chain in contracts/registry.tolk & .tact)
 
+const CURSOR_PREFIX = 'obvel_scan_cursor_v1_';
+const INDEXER_URL_STORAGE = 'obvel_indexer_url';
+
+export function getScanCursor(isTestnet: boolean): string {
+  try {
+    const v = localStorage.getItem(`${CURSOR_PREFIX}${isTestnet ? 'testnet' : 'mainnet'}`);
+    return v && /^\d+$/.test(v) ? v : '0';
+  } catch {
+    return '0';
+  }
+}
+
+export function setScanCursor(isTestnet: boolean, lt: string): void {
+  if (!/^\d+$/.test(lt)) return;
+  try {
+    localStorage.setItem(`${CURSOR_PREFIX}${isTestnet ? 'testnet' : 'mainnet'}`, lt);
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function resetScanCursor(isTestnet: boolean): void {
+  try {
+    localStorage.removeItem(`${CURSOR_PREFIX}${isTestnet ? 'testnet' : 'mainnet'}`);
+  } catch {
+    // ignore
+  }
+}
+
+export function resolveIndexerUrl(): string {
+  try {
+    const custom = localStorage.getItem(INDEXER_URL_STORAGE)?.trim();
+    if (custom && /^https?:\/\//i.test(custom)) return custom.replace(/\/+$/, '');
+  } catch {
+    // ignore
+  }
+  const envUrl = (import.meta as { env?: Record<string, string | undefined> }).env
+    ?.VITE_OBVEL_INDEXER_URL?.trim();
+  if (envUrl && /^https?:\/\//i.test(envUrl)) return envUrl.replace(/\/+$/, '');
+  return '';
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  if (!b64) return new Uint8Array(0);
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
 export interface ParsedRegistryEvent {
   ephemeralPubkeyHex: string;
   viewTag: number;
@@ -181,13 +231,62 @@ function sleep(ms: number): Promise<void> {
 }
 
 /**
- * Fetches live `StealthAnnouncementEvent` (0x53544542) external-out messages from the
- * deployed Testnet StealthAnnouncementRegistry and packs them into 65-byte compact binary records.
+ * Fetches incremental Mode A + Mode B stealth announcements:
+ *  1. If an Obvel Compact Indexer URL is configured (`VITE_OBVEL_INDEXER_URL`), fetches
+ *     `GET /v1/announcements?net=...&since_lt=...` (supports BOTH Mainnet & Testnet, Mode A & B).
+ *  2. Otherwise falls back to direct TONAPI Testnet `StealthAnnouncementRegistry` polling
+ *     filtered incrementally by `sinceLt`.
  */
 export async function fetchLiveRegistryEvents(params: {
   isTestnet: boolean;
   limit?: number;
+  sinceLt?: string;
 }): Promise<RegistryFetchResult> {
+  const sinceLt = params.sinceLt && /^\d+$/.test(params.sinceLt) ? params.sinceLt : '0';
+  const minLt = BigInt(sinceLt);
+  const indexerUrl = resolveIndexerUrl();
+
+  // Path 1: Dedicated zero-custody Mode A + Mode B compact indexer (Mainnet & Testnet)
+  if (indexerUrl) {
+    const net = params.isTestnet ? 'testnet' : 'mainnet';
+    const limit = Math.min(Math.max(params.limit ?? 1000, 1), 5000);
+    const url = `${indexerUrl}/v1/announcements?net=${net}&since_lt=${sinceLt}&limit=${limit}`;
+    const res = await fetch(url);
+    if (!res.ok) {
+      throw new Error(`Indexer fetch failed (HTTP ${res.status})`);
+    }
+    const data = (await res.json()) as {
+      latestLt?: string;
+      packedBase64?: string;
+      events?: Array<{
+        ephemeralPubkeyHex: string;
+        viewTag: number;
+        stealthAddrHashHex: string;
+        timestamp: number;
+        txHash: string;
+        lt: string;
+        note?: string;
+      }>;
+    };
+    const events: ParsedRegistryEvent[] = (data.events ?? []).map((ev) => ({
+      ephemeralPubkeyHex: ev.ephemeralPubkeyHex,
+      viewTag: ev.viewTag,
+      stealthAddrHashHex: ev.stealthAddrHashHex,
+      timestamp: ev.timestamp,
+      txHash: ev.txHash,
+      lt: ev.lt,
+      metadataText: ev.note ?? '',
+    }));
+    return {
+      supported: true,
+      registryAddress: indexerUrl,
+      events,
+      packed: base64ToBytes(data.packedBase64 ?? ''),
+      latestLt: data.latestLt ?? sinceLt,
+    };
+  }
+
+  // Path 2: Direct TONAPI Testnet Registry fallback (zero backend required)
   if (!params.isTestnet) {
     return {
       supported: false,
@@ -195,7 +294,7 @@ export async function fetchLiveRegistryEvents(params: {
       events: [],
       packed: new Uint8Array(0),
       latestLt: null,
-      reason: 'On-chain StealthAnnouncementRegistry is currently deployed on Testnet only (v0.1.0-alpha).',
+      reason: 'Configure an Obvel indexer URL for Mainnet auto-discovery.',
     };
   }
 
@@ -223,11 +322,13 @@ export async function fetchLiveRegistryEvents(params: {
   }
 
   const events: ParsedRegistryEvent[] = [];
-  let latestLt: string | null = null;
+  let maxLt = minLt;
 
   for (const tx of data.transactions ?? []) {
-    const txLt = tx.lt !== undefined ? String(tx.lt) : '0';
-    if (latestLt === null) latestLt = txLt;
+    const txLtStr = tx.lt !== undefined ? String(tx.lt) : '0';
+    const txLtBig = /^\d+$/.test(txLtStr) ? BigInt(txLtStr) : 0n;
+    if (txLtBig <= minLt) continue;
+    if (txLtBig > maxLt) maxLt = txLtBig;
 
     for (const msg of tx.out_msgs ?? []) {
       if (msg.msg_type !== 'ext_out_msg' || !msg.raw_body) continue;
@@ -255,7 +356,7 @@ export async function fetchLiveRegistryEvents(params: {
           stealthAddrHashHex,
           timestamp,
           txHash: tx.hash ?? '',
-          lt: txLt,
+          lt: txLtStr,
           metadataText,
         });
       } catch {
@@ -278,6 +379,6 @@ export async function fetchLiveRegistryEvents(params: {
     registryAddress: TESTNET_REGISTRY_ADDRESS,
     events,
     packed,
-    latestLt,
+    latestLt: maxLt.toString(),
   };
 }

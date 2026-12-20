@@ -84,6 +84,7 @@ Run it directly: `npm run example` ([`examples/quickstart/index.mjs`](examples/q
 - [`crates/stealth-core`](crates/stealth-core) & [`crates/stealth-wasm`](crates/stealth-wasm) — Pure-Rust Ed25519 stealth core, W5 address derivation, raw-scalar signing, Shamir 2-of-3, v2 receipts, Kani proofs, and WASM bindings.
 - [`contracts/`](contracts/) — Zero-TVL `StealthAnnouncementRegistry` in **Tolk 1.5** (`registry.tolk`, `215 B`) and Tact (`registry.tact`, `400 B`) with TVM tests.
 - [`sdk/typescript/`](sdk/typescript/) — `@obvel/sdk` + strict pre-sign TEP-74 `gasless-guard`.
+- [`indexer/`](indexer/) — Zero-custody Mode A + Mode B compact 65B binary announcement indexer (`npm run indexer`).
 - [`examples/`](examples/) — 20-line wallet [`quickstart`](examples/quickstart/index.mjs) and open-source Testnet [`testnet-relayer`](examples/testnet-relayer/relayer.mjs).
 - [`formal/lean/ObvelProtocol.lean`](formal/lean/ObvelProtocol.lean) & [`test-vectors/`](test-vectors/) — Lean 4 algebraic proofs and cross-language test vectors.
 - [`miniapp/`](miniapp/) — Reference Telegram Mini App (WASM Web Worker scanner + TON Connect).

@@ -1,10 +1,17 @@
 // Telegram Mini Apps 2.0 native adapter following tg-miniapp-ui guidelines.
-// Security invariant (P0-3 fix):
+// Security invariant:
 //   - Inside Telegram (>= 9.0 with SecureStorage): secrets are stored EXCLUSIVELY in
 //     hardware-backed Telegram SecureStorage. Any legacy plaintext localStorage copy is purged.
-//   - Outside Telegram in production builds: secrets remain strictly ephemeral in-memory
-//     (never written to plaintext localStorage).
-//   - Plaintext localStorage fallback is restricted strictly to local development (`import.meta.env.DEV`).
+//   - Outside Telegram (or legacy Telegram < 9.0): secrets are encrypted with a non-extractable
+//     Web Crypto AES-256-GCM CryptoKey and persisted in IndexedDB (`obvel_vault_v1`).
+//     Zero plaintext secrets are ever written to localStorage.
+//   - Ephemeral in-memory fallback is used only when both SecureStorage and IndexedDB are unavailable.
+
+import {
+  encryptedVaultGet,
+  encryptedVaultSet,
+  isEncryptedVaultAvailable,
+} from './encryptedVault';
 
 interface TgSecureStorage {
   setItem(key: string, value: string, cb?: (err: string | null, ok?: boolean) => void): void;
@@ -47,7 +54,6 @@ declare global {
 }
 
 const ephemeralMemoryVault = new Map<string, string>();
-const IS_DEV = Boolean(import.meta.env?.DEV);
 
 export function isInsideTelegram(): boolean {
   const wa = window.Telegram?.WebApp;
@@ -89,8 +95,8 @@ export function initTelegramEnv(): {
   const hasNativeSecureStorage = canUseNativeSecureStorage();
   const storageMode = hasNativeSecureStorage
     ? 'Device Keychain (Telegram SecureStorage)'
-    : IS_DEV
-      ? 'Dev browser vault (localStorage)'
+    : isEncryptedVaultAvailable()
+      ? 'Encrypted browser vault (AES-256-GCM)'
       : 'Ephemeral session (export 2-of-3 backup)';
 
   return {
@@ -168,16 +174,28 @@ export async function secureGet(key: string): Promise<SecureReadResult> {
       }
     });
   }
-  if (IS_DEV) {
-    try {
-      const val = localStorage.getItem(key) ?? ephemeralMemoryVault.get(key) ?? null;
-      return val ? { status: 'found', value: val } : { status: 'not_found' };
-    } catch (e) {
-      return {
-        status: 'error',
-        reason: `Dev storage error: ${e instanceof Error ? e.message : String(e)}`,
-      };
+  if (isEncryptedVaultAvailable()) {
+    const idbRes = await encryptedVaultGet(key);
+    if (idbRes.status === 'found' || idbRes.status === 'error') {
+      try {
+        localStorage.removeItem(key);
+      } catch {
+        // ignore
+      }
+      return idbRes;
     }
+    // One-time transparent migration from any legacy plaintext localStorage entry
+    try {
+      const legacy = localStorage.getItem(key);
+      if (legacy && legacy.length > 0) {
+        await encryptedVaultSet(key, legacy);
+        localStorage.removeItem(key);
+        return { status: 'found', value: legacy };
+      }
+    } catch {
+      // ignore storage access errors
+    }
+    return { status: 'not_found' };
   }
   const mem = ephemeralMemoryVault.get(key);
   return mem ? { status: 'found', value: mem } : { status: 'not_found' };
@@ -185,13 +203,12 @@ export async function secureGet(key: string): Promise<SecureReadResult> {
 
 export async function secureSet(key: string, value: string): Promise<void> {
   ephemeralMemoryVault.set(key, value);
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // ignore
+  }
   if (canUseNativeSecureStorage()) {
-    // Never mirror secrets to localStorage when hardware SecureStorage is active
-    try {
-      localStorage.removeItem(key);
-    } catch {
-      // ignore
-    }
     const ss = window.Telegram!.WebApp!.SecureStorage!;
     await new Promise<void>((resolve) => {
       const timer = setTimeout(() => resolve(), 600);
@@ -207,12 +224,8 @@ export async function secureSet(key: string, value: string): Promise<void> {
     });
     return;
   }
-  if (IS_DEV) {
-    try {
-      localStorage.setItem(key, value);
-    } catch {
-      // ignore storage quota errors in dev
-    }
+  if (isEncryptedVaultAvailable()) {
+    await encryptedVaultSet(key, value);
   }
 }
 

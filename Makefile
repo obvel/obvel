@@ -17,6 +17,7 @@ verify: test wasm
 	node verify-ton/tvm-sandbox.mjs
 	node verify-ton/adversarial-security.mjs
 	node contracts/test-registry.mjs
+	node indexer/test-indexer.mjs
 	node scripts/testnet-jetton-e2e.mjs --sandbox
 	python3 test-vectors/generate_and_verify.py
 	node examples/quickstart/index.mjs

@@ -61,8 +61,11 @@ import {
   buildModeATonPayloadBase64,
   buildModeAUsdtTransferPayloadBase64,
   fetchLiveRegistryEvents,
+  getScanCursor,
   parseDecimalUnits,
+  resetScanCursor,
   resolveSenderUsdtJettonWallet,
+  setScanCursor,
 } from './registry';
 import { scanPackedInWorker } from './scannerClient';
 import {
@@ -534,23 +537,28 @@ export default function App() {
     rerollSendDerivation(sendMeta, isTestnet);
   }, [sendMeta, isTestnet, rerollSendDerivation]);
 
-  // Scan live Testnet StealthAnnouncementRegistry silently in off-main-thread Web Worker
+  // Scan live announcements incrementally (since_lt) in off-main-thread Web Worker
   const scanLiveRegistry = useCallback(
     async (keysOverride?: KeyBundle, testnetOverride?: boolean) => {
       const activeKeys = keysOverride ?? keys;
       const net = testnetOverride ?? isTestnet;
-      if (!activeKeys || !ready || !net) return;
+      if (!activeKeys || !ready) return;
 
       setScanningRegistry(true);
       try {
-        const fetched = await fetchLiveRegistryEvents({ isTestnet: true, limit: 100 });
-        if (!fetched.supported || fetched.events.length === 0) return;
+        const sinceLt = getScanCursor(net);
+        const fetched = await fetchLiveRegistryEvents({ isTestnet: net, limit: 1000, sinceLt });
+        if (!fetched.supported) return;
+        if (fetched.latestLt && fetched.latestLt !== sinceLt) {
+          setScanCursor(net, fetched.latestLt);
+        }
+        if (fetched.events.length === 0) return;
 
         const scanRes = await scanPackedInWorker({
           metaAddress: activeKeys.meta_address,
           viewScalarHex: activeKeys.view_scalar_hex,
           packed: fetched.packed,
-          isTestnet: true,
+          isTestnet: net,
         });
 
         let newlyDiscovered = 0;
@@ -568,7 +576,7 @@ export default function App() {
             bounceable: m.bounceable,
             amount: '',
             note: ev.metadataText || 'Private payment',
-            isTestnet: true,
+            isTestnet: net,
             createdAt: ev.timestamp ? ev.timestamp * 1000 : Date.now(),
             discoveredOnChain: true,
             txHash: ev.txHash,
@@ -589,11 +597,10 @@ export default function App() {
             }
             return merged;
           });
-          // Fetch live balances for all discovered addresses
           const entries = await Promise.all(
             discoveredList.map(async (d) => [
               d.non_bounceable,
-              await fetchStealthWalletBalances(d.non_bounceable, true),
+              await fetchStealthWalletBalances(d.non_bounceable, net),
             ])
           );
           setBalances((prev) => ({ ...prev, ...Object.fromEntries(entries) }));
@@ -745,9 +752,7 @@ export default function App() {
   useEffect(() => {
     if (tab === 'balance' && ready) {
       refreshLiveBalances();
-      if (isTestnet) {
-        scanLiveRegistry();
-      }
+      scanLiveRegistry();
     }
   }, [tab, ready, isTestnet, refreshLiveBalances, scanLiveRegistry]);
 
@@ -973,12 +978,12 @@ export default function App() {
       };
       setActiveInvoice(nextInv);
       persistInvoices([nextInv]);
+      resetScanCursor(false);
+      resetScanCursor(true);
       markBackupConfirmed();
       haptic('success');
       showToast(recovered.watchOnly ? 'Watch-only vault imported' : 'Vault restored');
-      if (isTestnet) {
-        scanLiveRegistry(recovered, true);
-      }
+      scanLiveRegistry(recovered, isTestnet);
     } catch {
       setRestoreErr('Could not restore — check that keys are valid and distinct.');
       haptic('error');
@@ -1798,7 +1803,7 @@ export default function App() {
                     onClick={() => {
                       haptic('light');
                       refreshLiveBalances();
-                      if (isTestnet) scanLiveRegistry();
+                      scanLiveRegistry();
                     }}
                   >
                     <RefreshCw
