@@ -24,6 +24,7 @@ import {
   AlertTriangle,
   ScanLine,
   Bell,
+  Trash2,
 } from 'lucide-react';
 import wasmUrl from './wasm/stealth_wasm_bg.wasm?url';
 import initWasm, {
@@ -116,6 +117,7 @@ interface SavedInvoice extends StealthPayment {
   createdAt: number;
   discoveredOnChain?: boolean;
   txHash?: string;
+  shared?: boolean;
 }
 
 interface BurnerPocket extends StealthPayment {
@@ -881,6 +883,37 @@ export default function App() {
     setSheen({ mx: `${x.toFixed(1)}%`, my: `${y.toFixed(1)}%` });
   };
 
+  const markActiveInvoiceShared = () => {
+    if (!activeInvoice) return;
+    const trimmedAmt = amount.trim();
+    const trimmedNote = note.trim();
+    if (
+      activeInvoice.shared &&
+      activeInvoice.amount === trimmedAmt &&
+      activeInvoice.note === trimmedNote
+    ) {
+      return;
+    }
+    const updated: SavedInvoice = {
+      ...activeInvoice,
+      amount: trimmedAmt,
+      note: trimmedNote,
+      shared: true,
+    };
+    setActiveInvoice(updated);
+    const exists = savedInvoices.some((i) => i.id === updated.id);
+    persistInvoices(
+      exists
+        ? savedInvoices.map((i) => (i.id === updated.id ? updated : i))
+        : [updated, ...savedInvoices]
+    );
+  };
+
+  const hasInvoiceFunds = (inv: SavedInvoice): boolean => {
+    const b = balances[inv.non_bounceable];
+    return Boolean(b && (b.jettons.length > 0 || b.tonNano > 0n));
+  };
+
   const createNewAddress = (networkOverride?: boolean) => {
     if (!keys) return;
     const net = networkOverride ?? isTestnet;
@@ -893,9 +926,72 @@ export default function App() {
       note: note.trim(),
       isTestnet: net,
       createdAt: Date.now(),
+      shared: false,
     };
+    // Replace previous unshared, unfunded address in-place so rolling addresses never litters Balance
+    const shouldReplacePrev = Boolean(
+      activeInvoice &&
+        activeInvoice.isTestnet === net &&
+        !activeInvoice.shared &&
+        !activeInvoice.discoveredOnChain &&
+        !hasInvoiceFunds(activeInvoice)
+    );
+    const baseList = shouldReplacePrev
+      ? savedInvoices.filter((i) => i.id !== activeInvoice!.id)
+      : savedInvoices;
     setActiveInvoice(next);
-    persistInvoices([next, ...savedInvoices]);
+    persistInvoices([next, ...baseList]);
+  };
+
+  const handleDeleteInvoice = (inv: SavedInvoice) => {
+    if (hasInvoiceFunds(inv)) {
+      showToast('Cannot remove an address with funds');
+      haptic('warning');
+      return;
+    }
+    haptic('light');
+    const remaining = savedInvoices.filter((i) => i.id !== inv.id);
+    if (activeInvoice?.id === inv.id) {
+      const nextForNet = remaining.find((i) => i.isTestnet === inv.isTestnet);
+      if (nextForNet) {
+        setActiveInvoice(nextForNet);
+        persistInvoices(remaining);
+      } else if (keys) {
+        const pay = create_stealth_payment(keys.meta_address, inv.isTestnet) as StealthPayment;
+        const fresh: SavedInvoice = {
+          ...pay,
+          id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()),
+          amount: '',
+          note: '',
+          isTestnet: inv.isTestnet,
+          createdAt: Date.now(),
+          shared: false,
+        };
+        setActiveInvoice(fresh);
+        persistInvoices([fresh, ...remaining]);
+      } else {
+        setActiveInvoice(null);
+        persistInvoices(remaining);
+      }
+    } else {
+      persistInvoices(remaining);
+    }
+    showToast('Removed unused address');
+  };
+
+  const handleClearUnusedInvoices = () => {
+    haptic('medium');
+    const kept = savedInvoices.filter(
+      (inv) =>
+        inv.isTestnet !== isTestnet ||
+        hasInvoiceFunds(inv) ||
+        inv.discoveredOnChain ||
+        inv.id === activeInvoice?.id
+    );
+    const removedCount = savedInvoices.length - kept.length;
+    if (removedCount <= 0) return;
+    persistInvoices(kept);
+    showToast(`Cleared ${removedCount} unused ${removedCount === 1 ? 'address' : 'addresses'}`);
   };
 
   const handleCreateBurner = () => {
@@ -1560,9 +1656,10 @@ export default function App() {
                     <button
                       type="button"
                       className="addr-copy"
-                      onClick={() =>
-                        copyText('addr', activeInvoice.non_bounceable, 'Private address copied')
-                      }
+                      onClick={() => {
+                        markActiveInvoiceShared();
+                        copyText('addr', activeInvoice.non_bounceable, 'Private address copied');
+                      }}
                     >
                       <span>{shortAddr(activeInvoice.non_bounceable)}</span>
                       {copied === 'addr' ? (
@@ -1581,6 +1678,7 @@ export default function App() {
                   className="btn btn-primary"
                   onClick={() => {
                     haptic('light');
+                    markActiveInvoiceShared();
                     const label = amount
                       ? receiveAsset === 'usdt'
                         ? `Pay $${amount} USDT`
@@ -2177,91 +2275,144 @@ export default function App() {
                 </button>
               </div>
 
-              {subTab === 'payments' ? (
-                <div className="list" style={{ marginTop: 4 }}>
-                  {netInvoices.slice(0, 6).map((inv, idx) => {
-                    const b = balances[inv.non_bounceable];
-                    const topJ = b?.jettons[0];
-                    const canWithdraw = Boolean(b && (b.jettons.length > 0 || b.tonNano > 15_000_000n));
-                    return (
-                      <div key={inv.id} className="list-row">
-                        <div>
-                          <div style={{ fontWeight: 500, display: 'flex', alignItems: 'center', gap: 6 }}>
-                            <span>{inv.note || `Private address #${netInvoices.length - idx}`}</span>
-                            {inv.discoveredOnChain && (
-                              <span
-                                style={{
-                                  fontSize: 10.5,
-                                  padding: '2px 6px',
-                                  borderRadius: 999,
-                                  background: 'rgba(16, 185, 129, 0.14)',
-                                  color: 'var(--ok)',
-                                  fontWeight: 600,
-                                }}
-                              >
-                                On-chain
-                              </span>
-                            )}
-                          </div>
-                          <div className="list-muted">{shortAddr(inv.non_bounceable)}</div>
-                        </div>
+              {subTab === 'payments' ? (() => {
+                const sortedInvoices = [...netInvoices].sort((a, b) => {
+                  const aFunded = hasInvoiceFunds(a) ? 1 : 0;
+                  const bFunded = hasInvoiceFunds(b) ? 1 : 0;
+                  if (aFunded !== bFunded) return bFunded - aFunded;
+                  return b.createdAt - a.createdAt;
+                });
+                const clearableUnusedCount = sortedInvoices.filter(
+                  (inv) => !hasInvoiceFunds(inv) && !inv.discoveredOnChain && inv.id !== activeInvoice?.id
+                ).length;
 
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                          {canWithdraw && !keys.watchOnly && (
-                            <button
-                              type="button"
-                              className="btn btn-primary btn-compact"
-                              onClick={() => {
-                                haptic('light');
-                                setWithdrawTarget(inv);
-                                setWithdrawDone(null);
-                                setWithdrawErr(null);
-                              }}
-                            >
-                              <ArrowUpRight size={13} />
-                              Send
-                            </button>
-                          )}
-                          {!keys.watchOnly && (
-                            <button
-                              type="button"
-                              className="icon-btn"
-                              title="Copy payment receipt"
-                              aria-label="Copy payment receipt"
-                              onClick={() => handleGenerateReceipt(inv)}
-                            >
-                              <FileCheck2 size={14} />
-                            </button>
-                          )}
-                          {inv.txHash && (
-                            <a
-                              className="icon-btn"
-                              title="View on Tonviewer"
-                              aria-label="View on Tonviewer"
-                              href={`https://${inv.isTestnet ? 'testnet.' : ''}tonviewer.com/transaction/${inv.txHash}`}
-                              target="_blank"
-                              rel="noreferrer"
-                            >
-                              <ExternalLink size={13} />
-                            </a>
-                          )}
-                          <div className="list-val" style={{ minWidth: 54 }}>
-                            {refreshing && !b
-                              ? '…'
-                              : topJ
-                              ? topJ.symbol === 'USDT'
-                                ? `$${topJ.formatted}`
-                                : `${topJ.formatted} ${topJ.symbol}`
-                              : b && b.tonNano > 0n
-                              ? `${b.tonFormatted} GRAM`
-                              : 'Waiting'}
-                          </div>
-                        </div>
+                return (
+                  <div>
+                    {clearableUnusedCount > 0 && (
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          marginBottom: 6,
+                        }}
+                      >
+                        <span className="list-muted" style={{ fontSize: 12 }}>
+                          {sortedInvoices.length} {sortedInvoices.length === 1 ? 'address' : 'addresses'}
+                        </span>
+                        <button
+                          type="button"
+                          className="subtle-link"
+                          onClick={handleClearUnusedInvoices}
+                        >
+                          <Trash2 size={12} />
+                          Clear unused ({clearableUnusedCount})
+                        </button>
                       </div>
-                    );
-                  })}
-                </div>
-              ) : (
+                    )}
+                    <div className="list payments-scroll" style={{ marginTop: 4 }}>
+                      {sortedInvoices.map((inv, idx) => {
+                        const b = balances[inv.non_bounceable];
+                        const topJ = b?.jettons[0];
+                        const hasFunds = hasInvoiceFunds(inv);
+                        const canWithdraw = Boolean(b && (b.jettons.length > 0 || b.tonNano > 15_000_000n));
+                        return (
+                          <div key={inv.id} className="list-row">
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontWeight: 500, display: 'flex', alignItems: 'center', gap: 6 }}>
+                                <span>
+                                  {inv.note ||
+                                    (inv.id === activeInvoice?.id && !hasFunds
+                                      ? 'Active receive address'
+                                      : `Private address #${sortedInvoices.length - idx}`)}
+                                </span>
+                                {inv.discoveredOnChain && (
+                                  <span
+                                    style={{
+                                      fontSize: 10.5,
+                                      padding: '2px 6px',
+                                      borderRadius: 999,
+                                      background: 'rgba(16, 185, 129, 0.14)',
+                                      color: 'var(--ok)',
+                                      fontWeight: 600,
+                                    }}
+                                  >
+                                    On-chain
+                                  </span>
+                                )}
+                              </div>
+                              <div className="list-muted">{shortAddr(inv.non_bounceable)}</div>
+                            </div>
+
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                              {canWithdraw && !keys.watchOnly && (
+                                <button
+                                  type="button"
+                                  className="btn btn-primary btn-compact"
+                                  onClick={() => {
+                                    haptic('light');
+                                    setWithdrawTarget(inv);
+                                    setWithdrawDone(null);
+                                    setWithdrawErr(null);
+                                  }}
+                                >
+                                  <ArrowUpRight size={13} />
+                                  Send
+                                </button>
+                              )}
+                              {!keys.watchOnly && hasFunds && (
+                                <button
+                                  type="button"
+                                  className="icon-btn"
+                                  title="Copy payment receipt"
+                                  aria-label="Copy payment receipt"
+                                  onClick={() => handleGenerateReceipt(inv)}
+                                >
+                                  <FileCheck2 size={14} />
+                                </button>
+                              )}
+                              {inv.txHash && (
+                                <a
+                                  className="icon-btn"
+                                  title="View on Tonviewer"
+                                  aria-label="View on Tonviewer"
+                                  href={`https://${inv.isTestnet ? 'testnet.' : ''}tonviewer.com/transaction/${inv.txHash}`}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                >
+                                  <ExternalLink size={13} />
+                                </a>
+                              )}
+                              <div className="list-val" style={{ minWidth: 50 }}>
+                                {refreshing && !b
+                                  ? '…'
+                                  : topJ
+                                  ? topJ.symbol === 'USDT'
+                                    ? `$${topJ.formatted}`
+                                    : `${topJ.formatted} ${topJ.symbol}`
+                                  : b && b.tonNano > 0n
+                                  ? `${b.tonFormatted} GRAM`
+                                  : 'Waiting'}
+                              </div>
+                              {!hasFunds && (
+                                <button
+                                  type="button"
+                                  className="icon-btn"
+                                  title="Remove unused address"
+                                  aria-label="Remove unused address"
+                                  onClick={() => handleDeleteInvoice(inv)}
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })() : (
                 <div>
                   <p style={{ fontSize: 13.5, color: 'var(--ink-dim)', margin: '0 0 12px' }}>
                     Isolated one-time pockets for unfamiliar apps and mints. Even a drainer cannot
