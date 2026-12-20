@@ -19,6 +19,7 @@ verify: test wasm
 	node contracts/test-registry.mjs
 	node indexer/test-indexer.mjs
 	node relayer/test-relayer.mjs
+	node bot/test-bot.mjs
 	node scripts/testnet-jetton-e2e.mjs --sandbox
 	python3 test-vectors/generate_and_verify.py
 	node examples/quickstart/index.mjs

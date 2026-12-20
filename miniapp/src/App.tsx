@@ -138,6 +138,34 @@ function shortAddr(addr: string): string {
   return `${addr.slice(0, 7)}…${addr.slice(-5)}`;
 }
 
+/**
+ * Extracts a TON address or `obvel-rcpt:` receipt from raw text, explorer URLs
+ * (tonviewer.com, tonscan.org), ton:// URIs, or clickable Obvel `?verify=` proof links.
+ */
+function normalizeCheckInput(raw: string): string {
+  const s = raw.trim();
+  if (!s) return '';
+  if (s.startsWith('obvel-rcpt:')) return s;
+  if (s.startsWith('ton://transfer/')) {
+    return s.slice('ton://transfer/'.length).split('?')[0].trim();
+  }
+  if (/^https?:\/\//i.test(s)) {
+    try {
+      const u = new URL(s);
+      const verify = u.searchParams.get('verify')?.trim();
+      if (verify) return verify;
+      const check = u.searchParams.get('check')?.trim();
+      if (check) return check;
+      const segments = u.pathname.split('/').filter(Boolean);
+      const addrSeg = segments.find((seg) => isValidTonAddress(seg));
+      if (addrSeg) return addrSeg;
+    } catch {
+      // fall through
+    }
+  }
+  return s;
+}
+
 // Deterministic symmetric 5x5 geometric Obvel Seal derived from pubkey bytes
 function buildSealCells(hex: string): boolean[] {
   const grid: boolean[] = [];
@@ -351,9 +379,8 @@ export default function App() {
         persistInvoices(list);
         setActiveInvoice(list[0]);
 
-        // Support shareable payment links: ?pay=st:ton:...&amount=0.25&net=testnet
-        // Support shareable payment links (?pay=st:ton:...&amount=...&asset=usdt|ton&net=...)
-        // AND Telegram native startapp deep links (start_param = pay_<meta>__<amount>__<asset>)
+        // Support shareable payment links (?pay=st:ton:...), proof verification (?verify=obvel-rcpt:...),
+        // direct scam screening (?tab=check&check=UQ...), and Telegram startapp deep links
         setQrScanSupported(canScanQr());
         try {
           const qs = new URLSearchParams(window.location.search);
@@ -361,6 +388,9 @@ export default function App() {
           let payAmt = qs.get('amount')?.trim() ?? '';
           let payAsset = qs.get('asset')?.trim().toLowerCase() ?? '';
           const payNet = qs.get('net')?.trim().toLowerCase();
+          const verifyParam = qs.get('verify')?.trim() ?? '';
+          const checkParam = qs.get('check')?.trim() ?? '';
+          const tabParam = qs.get('tab')?.trim().toLowerCase() ?? '';
 
           const startParam = getTelegramStartParam();
           if (!payMeta && startParam && startParam.startsWith('pay_')) {
@@ -371,13 +401,34 @@ export default function App() {
             if (parts[2]) payAsset = parts[2].toLowerCase();
           }
 
-          if (payMeta && payMeta.startsWith('st:ton:')) {
+          if (verifyParam && verifyParam.startsWith('obvel-rcpt:')) {
+            setCheckInput(verifyParam);
+            setTab('check');
+            try {
+              const verified = verify_receipt(verifyParam) as VerifiedReceiptPayload;
+              setCheckResult({
+                verdict: 'ok',
+                title: 'Verified payment receipt',
+                body: `Ownership of ${shortAddr(verified.address)} is cryptographically confirmed without revealing any other wallet or balance.`,
+                receipt: verified,
+              });
+            } catch {
+              setCheckResult({
+                verdict: 'risk',
+                title: 'Invalid or altered receipt',
+                body: 'This proof does not match the claimed payment address.',
+              });
+            }
+          } else if (payMeta && payMeta.startsWith('st:ton:')) {
             if (payNet === 'testnet') setIsTestnet(true);
             else if (payNet === 'mainnet') setIsTestnet(false);
             setSendMeta(payMeta);
             if (payAsset === 'ton' || payAsset === 'usdt') setSendAsset(payAsset);
             if (payAmt) setSendAmount(payAmt);
             setTab('send');
+          } else if (tabParam === 'check' || checkParam) {
+            if (checkParam) setCheckInput(normalizeCheckInput(checkParam));
+            setTab('check');
           } else if (payNet === 'testnet') {
             setIsTestnet(true);
           }
@@ -864,6 +915,45 @@ export default function App() {
     }
   };
 
+  const handleFundBurner = async (pocket: BurnerPocket) => {
+    if (!connectedAddr) {
+      tonConnectUI.openModal();
+      return;
+    }
+    const micro = parseDecimalUnits(pocket.capUsdt, 6);
+    if (!micro) return;
+    haptic('medium');
+    try {
+      const { jettonWallet, balanceMicro } = await resolveSenderUsdtJettonWallet(
+        connectedAddr,
+        pocket.isTestnet
+      );
+      if (balanceMicro < micro) {
+        showToast(`Need $${pocket.capUsdt} USDT in connected wallet`);
+        haptic('warning');
+        return;
+      }
+      const payload = buildModeAUsdtTransferPayloadBase64({
+        amountMicro: micro,
+        stealthDest: pocket.non_bounceable,
+        senderResponseAddr: connectedAddr,
+        ephemeralPubkeyHex: pocket.ephemeral_pubkey_hex,
+        viewTag: pocket.view_tag,
+        note: pocket.label,
+      });
+      await tonConnectUI.sendTransaction({
+        validUntil: Math.floor(Date.now() / 1000) + 300,
+        messages: [{ address: jettonWallet, amount: '60000000', payload }],
+      });
+      haptic('success');
+      showToast(`Funded burner with $${pocket.capUsdt} USDT`);
+      setTimeout(() => refreshSingleBalance(pocket.non_bounceable), 4000);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Funding cancelled');
+      haptic('error');
+    }
+  };
+
   const handleGenerateReceipt = async (inv: SavedInvoice) => {
     if (!keys) return;
     if (keys.watchOnly || !keys.spend_scalar_hex) {
@@ -902,14 +992,15 @@ export default function App() {
       inv.note || 'Private payment',
       Math.floor(Date.now() / 1000)
     );
+    const proofUrl = `${window.location.origin}${window.location.pathname}?verify=${encodeURIComponent(rcpt)}`;
     setLastReceipt(rcpt);
     try {
-      await navigator.clipboard.writeText(rcpt);
+      await navigator.clipboard.writeText(proofUrl);
     } catch {
       // ignore restricted clipboard
     }
     haptic('success');
-    showToast('Payment receipt copied');
+    showToast('Clickable proof link copied');
   };
 
   const markBackupConfirmed = () => {
@@ -1003,7 +1094,7 @@ export default function App() {
   };
 
   const runVerification = async (override?: string) => {
-    const raw = (override ?? checkInput).trim();
+    const raw = normalizeCheckInput(override ?? checkInput);
     if (override !== undefined) setCheckInput(raw);
     if (!raw || !bloomBytes) return;
 
@@ -1033,7 +1124,7 @@ export default function App() {
       setCheckResult({
         verdict: 'warn',
         title: 'Unrecognized format',
-        body: 'Paste a valid TON address (UQ, EQ, or 0:) or an Obvel payment receipt.',
+        body: 'Paste a TON address, explorer link (Tonviewer/Tonscan), or Obvel proof link.',
       });
       return;
     }
@@ -1068,10 +1159,13 @@ export default function App() {
       });
     } else if (live) {
       haptic('success');
+      const warnMemo = live.memoRequired;
       setCheckResult({
-        verdict: 'ok',
+        verdict: warnMemo ? 'warn' : 'ok',
         title: live.name ? `Looks safe · ${live.name}` : 'Looks safe',
-        body: 'No scam or drainer flags found on TON.',
+        body: warnMemo
+          ? 'No scam flags found, but this looks like an exchange deposit address — include the required memo/tag.'
+          : 'No scam or drainer flags found on TON.',
         live,
       });
     } else {
@@ -1737,6 +1831,16 @@ export default function App() {
                   {checkResult.live && (
                     <div className="list" style={{ marginTop: 14 }}>
                       <div className="list-row">
+                        <span className="list-muted">Type</span>
+                        <span className="list-val">
+                          {checkResult.live.isWallet
+                            ? checkResult.live.interfaces[0]?.replace(/_/g, ' ') || 'Wallet'
+                            : checkResult.live.status === 'uninit'
+                            ? 'Unused wallet'
+                            : 'Smart contract'}
+                        </span>
+                      </div>
+                      <div className="list-row">
                         <span className="list-muted">Balance</span>
                         <span className="list-val">{checkResult.live.balanceTon} TON</span>
                       </div>
@@ -2144,7 +2248,15 @@ export default function App() {
                           </span>
                         </div>
 
-                        <div className="btn-grid">
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1.2fr', gap: 8 }}>
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-compact"
+                            style={{ width: '100%' }}
+                            onClick={() => handleFundBurner(p)}
+                          >
+                            Fund
+                          </button>
                           <button
                             type="button"
                             className="btn btn-secondary btn-compact"
@@ -2152,7 +2264,7 @@ export default function App() {
                             onClick={() => copyText(p.id, p.non_bounceable, 'Burner address copied')}
                           >
                             <Copy size={13} />
-                            Copy address
+                            Copy
                           </button>
                           <button
                             type="button"
@@ -2162,7 +2274,7 @@ export default function App() {
                             onClick={() => handleBurnerAction(p)}
                           >
                             <Flame size={13} />
-                            {hasFunds ? 'Sweep & burn' : 'Remove pocket'}
+                            {hasFunds ? 'Burn' : 'Remove'}
                           </button>
                         </div>
                       </div>

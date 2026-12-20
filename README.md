@@ -71,6 +71,6 @@ Run it: `npm run example` ([`examples/quickstart/index.mjs`](examples/quickstart
 | [`contracts/`](contracts/) | Zero-TVL `StealthAnnouncementRegistry` in **Tolk 1.5** (`215 B` BoC, `5,802` gas) and Tact (`400 B`) |
 | [`sdk/typescript/`](sdk/typescript/) | `@obvel/sdk` + strict pre-sign TEP-74 `gasless-guard` |
 | [`indexer/`](indexer/) | Zero-custody Mode A (`0x53544549`) & Mode B (`0x53544542`) compact 65B binary indexer |
-| [`relayer/`](relayer/) | Self-hostable HTTP W5 gasless relayer (`/v2/gasless/*`) |
+| [`relayer/`](relayer/) · [`bot/`](bot/) | Self-hostable HTTP W5 gasless relayer (`/v2/gasless/*`) & zero-custody Telegram inline bot |
 | [`miniapp/`](miniapp/) | Telegram Mini App (Web Worker WASM scanner, AES-GCM IndexedDB vault, TON Connect) |
 | [`formal/`](formal/) · [`test-vectors/`](test-vectors/) | Lean 4 algebraic proofs + 13 cross-language test vectors (Python / Rust / `@ton/ton`) |

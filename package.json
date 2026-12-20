@@ -13,12 +13,14 @@
     "test:contracts": "node contracts/test-registry.mjs",
     "test:indexer": "node indexer/test-indexer.mjs",
     "test:relayer": "node relayer/test-relayer.mjs",
+    "test:bot": "node bot/test-bot.mjs",
     "test:jetton": "node scripts/testnet-jetton-e2e.mjs --sandbox",
     "test:vectors": "python3 test-vectors/generate_and_verify.py",
     "test:formal": "lean formal/lean/ObvelProtocol.lean && cargo kani --package stealth-core",
     "indexer": "node indexer/server.mjs",
     "relayer": "node relayer/server.mjs",
+    "bot": "node bot/server.mjs",
     "example": "node examples/quickstart/index.mjs",
-    "verify": "npm run test:rust && npm run test:ton && npm run test:contracts && npm run test:indexer && npm run test:relayer && npm run test:jetton && npm run test:vectors && npm run example"
+    "verify": "npm run test:rust && npm run test:ton && npm run test:contracts && npm run test:indexer && npm run test:relayer && npm run test:bot && npm run test:jetton && npm run test:vectors && npm run example"
   }
 }
