@@ -1,24 +1,19 @@
 /**
- * @obvel/sdk — Minimal, framework-agnostic TypeScript/JS SDK for Obvel Stealth Addresses on TON.
+ * @obvel/sdk — Minimal, zero-dependency TypeScript/JS SDK for Obvel Stealth Addresses on TON.
  *
- * Designed for drop-in integration by:
- *   - TON wallets (Tonkeeper, MyTonWallet, Tonhub, browser extensions)
- *   - Telegram Mini Apps
- *   - Merchant payment gateways & invoicing backends
+ * Works in Node.js (22+), browsers, Telegram Mini Apps, and Cloudflare Workers.
+ * Uses zero static `node:*` imports so browser/edge bundlers (Vite, esbuild, Wrangler) bundle cleanly.
  *
  * Security design:
- *   - `ObvelSession` holds secret scalars inside WASM linear memory (`WasmStealthSession`)
+ *   - `ObvelSession` keeps secret scalars inside WASM linear memory (`WasmStealthSession`)
  *     and zeroes them on `dispose()`.
  *   - Scanning uses packed 65-byte binary records (`eph[32] || view_tag[1] || addr_hash[32]`)
  *     for ~14.4k ann/s single-thread (~43k ann/s across 4 workers) and 3.1x lower bandwidth.
  */
 
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
 export const COMPACT_RECORD_BYTES = 65;
 export const INLINE_STEALTH_OPCODE = 0x53544549; // "STEI" — Mode A inline TEP-74 / TON transfer payload
-export const INLINE_STEALTH_BYTES = 38;          // op(4) || scheme(1) || view_tag(1) || R_eph(32)
+export const INLINE_STEALTH_BYTES = 38; // op(4) || scheme(1) || view_tag(1) || R_eph(32)
 export const PROTOCOL_SCHEME_ID = 1;
 
 function bytesToHex(bytes) {
@@ -29,9 +24,19 @@ function bytesToHex(bytes) {
   return out;
 }
 
+function hexToBytes(hex) {
+  const clean = hex.startsWith('0x') ? hex.slice(2) : hex;
+  if (clean.length % 2 !== 0) throw new Error('Invalid hex length');
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
 /**
  * Encodes a 38-byte Mode A inline stealth payload (`0x53544549 || 0x01 || view_tag || R_eph`)
- * for embedding directly inside a TEP-74 `forward_payload` or native TON transfer body
+ * for embedding directly inside a TEP-74 `forward_payload` or native GRAM transfer body
  * (zero extra registry transaction, zero shard bottleneck).
  */
 export function encodeInlineStealthPayload(ephemeralPubkeyHex, viewTag) {
@@ -62,16 +67,6 @@ export function decodeInlineStealthPayload(bytes) {
     view_tag: buf[5],
     ephemeral_pubkey_hex: bytesToHex(buf.subarray(6, 38)),
   };
-}
-
-function hexToBytes(hex) {
-  const clean = hex.startsWith('0x') ? hex.slice(2) : hex;
-  if (clean.length % 2 !== 0) throw new Error('Invalid hex length');
-  const out = new Uint8Array(clean.length / 2);
-  for (let i = 0; i < out.length; i++) {
-    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
-  }
-  return out;
 }
 
 /**
@@ -131,7 +126,7 @@ export class ObvelSession {
       this.#ensureOpen();
       const hashBytes = new Uint8Array(signingCell.hash());
       const sigBytes = this.#handle.sign_cell_hash(tweakBytes, hashBytes);
-      return Buffer.from(sigBytes);
+      return typeof Buffer !== 'undefined' ? Buffer.from(sigBytes) : new Uint8Array(sigBytes);
     };
   }
 
@@ -150,11 +145,46 @@ export class ObvelSDK {
     this.#wasm = wasmModule;
   }
 
+  /**
+   * Loads the bundled Node.js WASM core (or an explicit custom WASM JS path).
+   * Falls back to monorepo `verify-ton/wasm-pkg` during local development.
+   */
   static async loadNode(wasmModulePath) {
-    const __dirname = path.dirname(fileURLToPath(import.meta.url));
-    const resolved =
-      wasmModulePath ?? path.resolve(__dirname, '../../../verify-ton/wasm-pkg/stealth_wasm.js');
-    const mod = await import(resolved);
+    if (wasmModulePath) {
+      const mod = await import(wasmModulePath);
+      return new ObvelSDK(mod);
+    }
+    const candidates = [
+      new URL('../wasm/node/stealth_wasm.js', import.meta.url).href,
+      new URL('../../../verify-ton/wasm-pkg/stealth_wasm.js', import.meta.url).href,
+    ];
+    let lastErr;
+    for (const url of candidates) {
+      try {
+        const mod = await import(url);
+        return new ObvelSDK(mod);
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw new Error(
+      `Could not load Obvel Node WASM module. Run "npm run build:wasm" first. (${lastErr})`
+    );
+  }
+
+  /**
+   * Loads the bundled browser / edge WASM core (`@obvel/sdk/wasm/web`).
+   * Pass a `WebAssembly.Module`, `URL`, or `ArrayBuffer` if overriding the default `.wasm` URL.
+   */
+  static async loadWeb(moduleOrUrl) {
+    const mod = await import('../wasm/web/stealth_wasm.js');
+    if (moduleOrUrl instanceof WebAssembly.Module) {
+      mod.initSync({ module: moduleOrUrl });
+    } else if (moduleOrUrl !== undefined) {
+      await mod.default(moduleOrUrl);
+    } else {
+      await mod.default();
+    }
     return new ObvelSDK(mod);
   }
 

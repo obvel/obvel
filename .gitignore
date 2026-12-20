@@ -12,6 +12,8 @@ contracts/build/*
 miniapp/node_modules
 miniapp/dist
 miniapp/src/wasm
+sdk/typescript/wasm
+sdk/typescript/*.tgz
 pkg/
 .env
 bot/users.json

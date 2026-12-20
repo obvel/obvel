@@ -57,10 +57,11 @@ jobs:
       - name: 3-way Differential Test Vectors (Pure Python <-> Rust/WASM <-> @ton/ton)
         run: python3 test-vectors/generate_and_verify.py
 
-      - name: Verify @obvel/sdk quickstart, wallet integration & empirical privacy evaluation
+      - name: Verify @obvel/sdk quickstart, clean-room tarball pack, wallet integration & privacy eval
         run: |
           node examples/quickstart/index.mjs
           node sdk/typescript/examples/wallet-integration.mjs
+          node sdk/typescript/test-pack.mjs
           node eval/privacy-eval.mjs
 
       - name: Build Mini App (strict TypeScript + Vite)

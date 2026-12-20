@@ -15,6 +15,7 @@
     "test:relayer": "node relayer/test-relayer.mjs",
     "test:bot": "node bot/test-bot.mjs",
     "test:worker": "node workers/test-worker.mjs",
+    "test:sdk-pack": "node sdk/typescript/test-pack.mjs",
     "test:jetton": "node scripts/testnet-jetton-e2e.mjs --sandbox",
     "test:vectors": "python3 test-vectors/generate_and_verify.py",
     "test:formal": "lean formal/lean/ObvelProtocol.lean && cargo kani --package stealth-core",

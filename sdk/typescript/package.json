@@ -1,6 +1,6 @@
 {
   "name": "@obvel/sdk",
-  "version": "0.1.0-alpha",
+  "version": "0.1.0-alpha.1",
   "description": "Zero-TVL Ed25519 Stealth Address SDK for TON Wallet V5R1 (WASM + TypeScript)",
   "type": "module",
   "main": "./src/index.mjs",
@@ -13,14 +13,43 @@
     "./gasless-guard": {
       "types": "./src/gasless-guard.d.mts",
       "import": "./src/gasless-guard.mjs"
-    }
+    },
+    "./wasm/web/*": "./wasm/web/*",
+    "./wasm/node/*": "./wasm/node/*"
   },
   "files": [
     "src/",
-    "examples/"
+    "wasm/node/",
+    "wasm/web/",
+    "README.md"
   ],
+  "keywords": [
+    "ton",
+    "gram",
+    "stealth-address",
+    "privacy",
+    "wallet-v5",
+    "tep-74",
+    "ed25519",
+    "wasm",
+    "telegram-mini-app"
+  ],
+  "homepage": "https://obvel.xyz",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/obvel/obvel.git",
+    "directory": "sdk/typescript"
+  },
+  "bugs": "https://github.com/obvel/obvel/issues",
   "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "scripts": {
+    "build:wasm": "wasm-pack build ../../crates/stealth-wasm --target nodejs --release --out-dir ../../sdk/typescript/wasm/node && wasm-pack build ../../crates/stealth-wasm --target web --release --out-dir ../../sdk/typescript/wasm/web && rm -f wasm/node/.gitignore wasm/web/.gitignore wasm/web/package.json && node -e \"require('fs').writeFileSync('wasm/node/package.json', JSON.stringify({ type: 'commonjs' }) + '\\n')\"",
     "example": "node ./examples/wallet-integration.mjs"
   }
 }

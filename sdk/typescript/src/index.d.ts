@@ -65,6 +65,9 @@ export declare class ObvelSession {
 
 export declare class ObvelSDK {
   static loadNode(wasmModulePath?: string): Promise<ObvelSDK>;
+  static loadWeb(
+    moduleOrUrl?: WebAssembly.Module | URL | RequestInfo | BufferSource
+  ): Promise<ObvelSDK>;
   static fromWasm(wasmModule: unknown): ObvelSDK;
 
   createSession(): ObvelSession;

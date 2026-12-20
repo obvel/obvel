@@ -1,0 +1,42 @@
+name: Publish @obvel/sdk
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'sdk-v*'
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Install wasm-pack
+        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+
+      - name: Build bundled Node & Web WASM for @obvel/sdk
+        working-directory: sdk/typescript
+        run: npm run build:wasm
+
+      - name: Verify clean-room tarball consumer install
+        run: node sdk/typescript/test-pack.mjs
+
+      - name: Publish @obvel/sdk to npm with provenance
+        working-directory: sdk/typescript
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --provenance --access public
