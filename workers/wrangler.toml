@@ -1,0 +1,28 @@
+name = "obvel-edge"
+main = "src/index.mjs"
+compatibility_date = "2025-09-01"
+compatibility_flags = ["nodejs_compat"]
+
+# Free-plan SQLite-backed Durable Object (100,000 req/day included on Workers Free):
+# Atomically stores seqno replay guards, 24h gas spend cap, rate limits, and public st:ton: bot links.
+[[durable_objects.bindings]]
+name = "OBVEL_STATE"
+class_name = "ObvelState"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ObvelState"]
+
+[vars]
+OBVEL_NETWORK = "mainnet"
+OBVEL_APP_URL = "https://obvel.xyz"
+TELEGRAM_BOT_USERNAME = "obvel_bot"
+RELAYER_MIN_COMMISSION_MICRO = "350000"
+RELAYER_FEE_BPS = "15"
+MAX_DAILY_SPONSOR_TON = "2"
+
+# Set secrets before deploying (never commit secrets):
+#   npx wrangler secret put RELAYER_SEED_HEX          # 64-char hex seed for sponsor W5 wallet
+#   npx wrangler secret put TELEGRAM_BOT_TOKEN        # from @BotFather (optional if running relayer only)
+#   npx wrangler secret put TELEGRAM_WEBHOOK_SECRET   # random 32+ char string for X-Telegram-Bot-Api-Secret-Token
+#   npx wrangler secret put TONAPI_KEY                # optional TONAPI key for higher rate limits

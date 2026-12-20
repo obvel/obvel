@@ -47,11 +47,12 @@ jobs:
       - name: Mode A Inline TEP-74 Jetton + Gasless W5 Relayer TVM E2E
         run: node scripts/testnet-jetton-e2e.mjs --sandbox
 
-      - name: Zero-Custody Indexer, HTTP W5 Relayer & Telegram Inline Bot tests
+      - name: Zero-Custody Indexer, HTTP W5 Relayer, Telegram Bot & Cloudflare Worker tests
         run: |
           node indexer/test-indexer.mjs
           node relayer/test-relayer.mjs
           node bot/test-bot.mjs
+          node workers/test-worker.mjs
 
       - name: 3-way Differential Test Vectors (Pure Python <-> Rust/WASM <-> @ton/ton)
         run: python3 test-vectors/generate_and_verify.py

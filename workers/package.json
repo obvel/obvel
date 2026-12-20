@@ -1,0 +1,18 @@
+{
+  "name": "obvel-edge-worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Free-tier Cloudflare Worker hosting Obvel W5 Gasless Relayer + Telegram Inline Bot Webhook",
+  "scripts": {
+    "dev": "npx wrangler dev",
+    "deploy": "npx wrangler deploy",
+    "set-webhook": "node scripts/set-webhook.mjs",
+    "test": "node test-worker.mjs"
+  },
+  "dependencies": {
+    "@ton/core": "^0.63.1",
+    "@ton/crypto": "^3.3.0",
+    "@ton/ton": "^16.3.0"
+  }
+}

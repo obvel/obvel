@@ -15,4 +15,6 @@ miniapp/src/wasm
 pkg/
 .env
 bot/users.json
+workers/node_modules
+workers/.wrangler
 .DS_Store
