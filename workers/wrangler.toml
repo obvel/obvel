@@ -13,6 +13,10 @@ class_name = "ObvelState"
 tag = "v1"
 new_sqlite_classes = ["ObvelState"]
 
+# Free-tier Cron Trigger: polls watched public stealth addresses every 2 minutes for zero-custody alerts
+[triggers]
+crons = ["*/2 * * * *"]
+
 [vars]
 OBVEL_NETWORK = "mainnet"
 OBVEL_APP_URL = "https://obvel.xyz"

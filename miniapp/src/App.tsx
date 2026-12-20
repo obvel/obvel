@@ -23,6 +23,7 @@ import {
   ExternalLink,
   AlertTriangle,
   ScanLine,
+  Bell,
 } from 'lucide-react';
 import wasmUrl from './wasm/stealth_wasm_bg.wasm?url';
 import initWasm, {
@@ -48,6 +49,16 @@ import {
   shareInTelegram,
 } from './telegram';
 import { fetchLiveAccount, type LiveAccountInfo } from './tonapi';
+import {
+  claimObvelHandle,
+  disablePaymentAlerts,
+  getTelegramInitData,
+  getTelegramUsername,
+  loadAlertsEnabled,
+  resolveObvelHandle,
+  saveAlertsEnabled,
+  syncPaymentAlerts,
+} from './edgeClient';
 import {
   USDT_MASTER_MAINNET,
   USDT_MASTER_TESTNET,
@@ -267,6 +278,8 @@ export default function App() {
   const [restoreShareA, setRestoreShareA] = useState('');
   const [restoreShareB, setRestoreShareB] = useState('');
   const [restoreErr, setRestoreErr] = useState<string | null>(null);
+  const [alertsEnabled, setAlertsEnabled] = useState(() => loadAlertsEnabled());
+  const [alertsBusy, setAlertsBusy] = useState(false);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -385,6 +398,11 @@ export default function App() {
         try {
           const qs = new URLSearchParams(window.location.search);
           let payMeta = qs.get('pay')?.trim() ?? '';
+          const toHandle = qs.get('to')?.trim() ?? '';
+          if (!payMeta && toHandle) {
+            const resolved = await resolveObvelHandle(toHandle);
+            if (resolved) payMeta = resolved;
+          }
           let payAmt = qs.get('amount')?.trim() ?? '';
           let payAsset = qs.get('asset')?.trim().toLowerCase() ?? '';
           const payNet = qs.get('net')?.trim().toLowerCase();
@@ -569,6 +587,11 @@ export default function App() {
         return;
       }
       if (!ready) return;
+      if (/^@[a-zA-Z0-9_]{3,24}$/.test(trimmed)) {
+        setSendDerived(null);
+        setSendMetaErr(null);
+        return;
+      }
       try {
         const pay = create_stealth_payment(trimmed, testnetFlag) as StealthPayment;
         setSendDerived(pay);
@@ -577,10 +600,10 @@ export default function App() {
         setSendDerived(null);
         if (isValidTonAddress(trimmed)) {
           setSendMetaErr(
-            'That looks like a standard TON address. Paste a recipient st:ton: private ID to send privately.'
+            'That looks like a standard TON address. Paste a recipient st:ton: private ID or @handle to send privately.'
           );
         } else {
-          setSendMetaErr('Invalid st:ton: stealth meta-address');
+          setSendMetaErr('Invalid st:ton: private ID or @handle');
         }
       }
     },
@@ -590,6 +613,47 @@ export default function App() {
   useEffect(() => {
     rerollSendDerivation(sendMeta, isTestnet);
   }, [sendMeta, isTestnet, rerollSendDerivation]);
+
+  // Auto-resolve `@handle` typed into Send input via zero-custody Obvel directory
+  useEffect(() => {
+    const trimmed = sendMeta.trim();
+    if (!ready || !/^@[a-zA-Z0-9_]{3,24}$/.test(trimmed)) return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      const resolved = await resolveObvelHandle(trimmed);
+      if (cancelled) return;
+      if (resolved) {
+        setSendMeta(resolved);
+        showToast(`Resolved ${trimmed}`);
+      } else {
+        setSendMetaErr(`Handle ${trimmed} not found on Obvel`);
+      }
+    }, 350);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [sendMeta, ready]);
+
+  // Keep watched public invoice addresses synced for Telegram payment alerts when opted in
+  useEffect(() => {
+    if (!alertsEnabled || !ready || isTestnet) return;
+    if (!getTelegramInitData()) return;
+    const mainnetAddrs = savedInvoices
+      .filter((inv) => !inv.isTestnet)
+      .slice(0, 16)
+      .map((inv) => {
+        const b = balances[inv.non_bounceable];
+        return {
+          address: inv.non_bounceable,
+          label: inv.note || '',
+          lastTonNano: b ? b.tonNano.toString() : '0',
+          lastUsdtMicro: b ? b.usdtMicro.toString() : '0',
+        };
+      });
+    if (mainnetAddrs.length === 0) return;
+    void syncPaymentAlerts(mainnetAddrs);
+  }, [alertsEnabled, ready, isTestnet, savedInvoices]);
 
   // Scan live announcements incrementally (since_lt) in off-main-thread Web Worker
   const scanLiveRegistry = useCallback(
@@ -1608,8 +1672,8 @@ export default function App() {
               <div className="field-wrap">
                 <input
                   className={`field ${qrScanSupported ? 'with-scan' : ''}`}
-                  aria-label="Recipient private ID"
-                  placeholder="Paste recipient st:ton:…"
+                  aria-label="Recipient private ID or @handle"
+                  placeholder="Paste st:ton:… or @handle"
                   value={sendMeta}
                   onChange={(e) => {
                     setSendMeta(e.target.value);
@@ -2421,6 +2485,65 @@ export default function App() {
                   )}
 
                   <div className="list" style={{ marginTop: 14 }}>
+                    <div className="list-row">
+                      <div>
+                        <div style={{ fontSize: 13.5, fontWeight: 500 }}>Payment alerts</div>
+                        <div className="list-muted" style={{ fontSize: 11.5 }}>
+                          Telegram ping via @obvelxyz_bot — zero custody
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className={`btn btn-compact ${alertsEnabled ? 'btn-primary' : 'btn-secondary'}`}
+                        disabled={alertsBusy}
+                        onClick={async () => {
+                          haptic('selection');
+                          if (!getTelegramInitData()) {
+                            window.open('https://t.me/obvelxyz_bot/app', '_blank', 'noopener,noreferrer');
+                            return;
+                          }
+                          setAlertsBusy(true);
+                          try {
+                            if (alertsEnabled) {
+                              await disablePaymentAlerts();
+                              saveAlertsEnabled(false);
+                              setAlertsEnabled(false);
+                              showToast('Payment alerts paused');
+                            } else {
+                              const entries = savedInvoices
+                                .filter((inv) => !inv.isTestnet)
+                                .slice(0, 16)
+                                .map((inv) => {
+                                  const b = balances[inv.non_bounceable];
+                                  return {
+                                    address: inv.non_bounceable,
+                                    label: inv.note || '',
+                                    lastTonNano: b ? b.tonNano.toString() : '0',
+                                    lastUsdtMicro: b ? b.usdtMicro.toString() : '0',
+                                  };
+                                });
+                              const res = await syncPaymentAlerts(entries);
+                              if (!res.ok) {
+                                showToast(res.error || 'Could not enable alerts');
+                              } else {
+                                saveAlertsEnabled(true);
+                                setAlertsEnabled(true);
+                                const tgUser = getTelegramUsername();
+                                if (tgUser && keys?.meta_address) {
+                                  void claimObvelHandle(tgUser, keys.meta_address);
+                                }
+                                showToast('Payment alerts enabled');
+                              }
+                            }
+                          } finally {
+                            setAlertsBusy(false);
+                          }
+                        }}
+                      >
+                        <Bell size={13} />
+                        {alertsBusy ? '…' : alertsEnabled ? 'On' : 'Enable'}
+                      </button>
+                    </div>
                     <div className="list-row">
                       <div>
                         <div style={{ fontSize: 13.5, fontWeight: 500 }}>Watch-only key</div>

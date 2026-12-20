@@ -130,6 +130,8 @@ async function run() {
   let sponsorCalls = 0;
   let failNextBroadcast = false;
   let mockOnChainBalance = 5_000_000_000n; // $5,000 USDT
+  const mockWatchedTonBal = new Map();
+  const mockWatchedUsdtBal = new Map();
   const tgCalls = [];
 
   const mockFetch = async (url, init) => {
@@ -139,12 +141,45 @@ async function run() {
       tgCalls.push({ method, payload: JSON.parse(init.body) });
       return Response.json({ ok: true, result: true });
     }
+    if (u.endsWith('/v2/accounts/_bulk')) {
+      const { account_ids = [] } = JSON.parse(init.body);
+      return Response.json({
+        accounts: account_ids.map((id) => ({
+          address: id,
+          balance: (mockWatchedTonBal.get(id.toLowerCase()) ?? 0n).toString(),
+        })),
+      });
+    }
+    if (u.includes('/v2/accounts/') && u.endsWith('/jettons')) {
+      const raw = decodeURIComponent(u.split('/v2/accounts/')[1].replace(/\/jettons$/, '')).toLowerCase();
+      const bal = mockWatchedUsdtBal.get(raw) ?? 0n;
+      return Response.json({
+        balances:
+          bal > 0n
+            ? [{ jetton: { address: USDT_MASTER_MAINNET_RAW }, balance: bal.toString() }]
+            : [],
+      });
+    }
     if (u.startsWith('https://tonapi.io/v2/accounts/')) {
       const isScam = u.includes('EQBadScam');
       return Response.json({ is_scam: isScam, name: isScam ? 'Known Drainer' : 'Clean Wallet' });
     }
     throw new Error(`Unexpected fetch in test: ${u}`);
   };
+
+  /** Signs a realistic Telegram WebApp initData string using official WebAppData HMAC-SHA256. */
+  function signInitData(userObj, botToken, authDate = Math.floor(Date.now() / 1000)) {
+    const params = new URLSearchParams();
+    params.set('auth_date', String(authDate));
+    params.set('query_id', 'AAHdF6IQAAAAAN0XohDhrOrc');
+    params.set('user', JSON.stringify(userObj));
+    const pairs = [...params.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1));
+    const dcs = pairs.map(([k, v]) => `${k}=${v}`).join('\n');
+    const secretKey = crypto.createHmac('sha256', 'WebAppData').update(botToken).digest();
+    const hash = crypto.createHmac('sha256', secretKey).update(dcs).digest('hex');
+    params.set('hash', hash);
+    return params.toString();
+  }
 
   const worker = createWorkerHandler({
     tonCore,
@@ -390,9 +425,68 @@ async function run() {
     },
   });
   assert.equal(scamRes.status, 200);
-  assert.match(tgCalls.at(-1).payload.results[0].title, /DO NOT SEND/);
+  assert.match(tgCalls.at(-1).payload.title ?? tgCalls.at(-1).payload.results[0].title, /DO NOT SEND/);
 
-  console.log('PASSED: Cloudflare Worker E2E (Hardened Relayer + SQLite Durable Object + Telegram Webhook)');
+  // 13. Zero-Custody Payment Alerts + Telegram initData HMAC auth
+  const badAlertRes = await callWorker('/v1/alerts/watch', {
+    method: 'POST',
+    headers: { 'x-telegram-init-data': 'auth_date=1700000000&hash=0000' },
+    body: { addresses: [stealthW5.address.toString({ bounceable: false })] },
+  });
+  assert.equal(badAlertRes.status, 401, 'Tampered initData must be rejected');
+
+  const initData42 = signInitData({ id: 42, username: 'alice_ton' }, env.TELEGRAM_BOT_TOKEN);
+  const watchAddr = stealthW5.address.toString({ testOnly: false, bounceable: false });
+  const watchRes = await callWorker('/v1/alerts/watch', {
+    method: 'POST',
+    headers: { 'x-telegram-init-data': initData42 },
+    body: { addresses: [{ address: watchAddr, label: 'Client invoice' }] },
+  });
+  assert.equal(watchRes.status, 200);
+  assert.equal((await watchRes.json()).ok, true);
+
+  // Simulate $50 USDT arriving (1 nanoGRAM TEP-74 dust + 50_000_000 micro-USDT)
+  const rawWatch = stealthW5.address.toRawString().toLowerCase();
+  mockWatchedTonBal.set(rawWatch, 1n);
+  mockWatchedUsdtBal.set(rawWatch, 50_000_000n);
+
+  const sweep1 = await worker.runAlertSweep(env);
+  assert.equal(sweep1.notified, 1);
+  assert.equal(tgCalls.at(-1).method, 'sendMessage');
+  assert.equal(tgCalls.at(-1).payload.chat_id, '42');
+  assert.match(tgCalls.at(-1).payload.text, /\+\$50 USDT/);
+  assert.match(tgCalls.at(-1).payload.text, /Client invoice/);
+
+  // 2nd sweep with unchanged balances must NOT double-notify
+  const sweep2 = await worker.runAlertSweep(env);
+  assert.equal(sweep2.notified, 0);
+
+  // Disable alerts cleanly
+  const clearRes = await callWorker('/v1/alerts/watch', {
+    method: 'DELETE',
+    headers: { 'x-telegram-init-data': initData42 },
+  });
+  assert.equal(clearRes.status, 200);
+
+  // 14. Public @handle claim & anti-hijack protection
+  const claimRes = await callWorker('/v1/handle/claim', {
+    method: 'POST',
+    headers: { 'x-telegram-init-data': initData42 },
+    body: { handle: 'alice_ton', meta_address: meta },
+  });
+  assert.equal(claimRes.status, 200);
+  const resolved = await (await callWorker('/v1/handle/alice_ton')).json();
+  assert.equal(resolved.meta_address, meta);
+
+  const initData99 = signInitData({ id: 99, username: 'mallory' }, env.TELEGRAM_BOT_TOKEN);
+  const hijackRes = await callWorker('/v1/handle/claim', {
+    method: 'POST',
+    headers: { 'x-telegram-init-data': initData99 },
+    body: { handle: 'alice_ton', meta_address: meta },
+  });
+  assert.equal(hijackRes.status, 400, 'Another user must not hijack an existing handle');
+
+  console.log('PASSED: Cloudflare Worker E2E (Hardened Relayer + SQLite DO + Alerts Cron + Handles + Telegram Webhook)');
 }
 
 run().catch((err) => {

@@ -1,9 +1,11 @@
 /**
- * Runtime-agnostic Cloudflare Worker request handler (`workers/src/handler.mjs`).
+ * Runtime-agnostic Cloudflare Worker request + cron handler (`workers/src/handler.mjs`).
  *
  * Combines:
  *   1. Hardened TONAPI-compatible W5 Gasless Relayer (`/v2/gasless/*`)
  *   2. Zero-Custody Telegram Inline Bot Webhook (`POST /telegram/webhook`)
+ *   3. Zero-Custody Public Handle Directory (`GET /v1/handle/:name`, `POST /v1/handle/claim`)
+ *   4. Zero-Custody Payment Alerts (`POST /v1/alerts/watch`, `DELETE /v1/alerts/watch`, `scheduled()`)
  *
  * Shares 100% of anti-drain validation with `relayer/core.mjs` and inline bot logic with `bot/core.mjs`.
  */
@@ -19,8 +21,8 @@ import { buildInlineResults } from '../../bot/core.mjs';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, X-Telegram-Init-Data',
   'Cache-Control': 'no-store',
 };
 
@@ -40,6 +42,89 @@ function timingSafeEqualStr(a, b) {
   let diff = 0;
   for (let i = 0; i < ba.length; i++) diff |= ba[i] ^ bb[i];
   return diff === 0;
+}
+
+function bytesToHex(bytes) {
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) out += bytes[i].toString(16).padStart(2, '0');
+  return out;
+}
+
+function shortAddr(addr) {
+  return addr.length <= 16 ? addr : `${addr.slice(0, 7)}…${addr.slice(-5)}`;
+}
+
+function formatUnits(amount, decimals, maxFrac = 2) {
+  const neg = amount < 0n;
+  const abs = neg ? -amount : amount;
+  const div = 10n ** BigInt(decimals);
+  const whole = abs / div;
+  const frac = (abs % div).toString().padStart(decimals, '0').slice(0, maxFrac);
+  const trimmed = frac.replace(/0+$/, '');
+  return `${neg ? '-' : ''}${whole}${trimmed ? `.${trimmed}` : ''}`;
+}
+
+/**
+ * Verifies official Telegram Mini App `initData` using HMAC-SHA256:
+ *   secret_key = HMAC_SHA256("WebAppData", bot_token)
+ *   check_hash = HMAC_SHA256(secret_key, sorted_data_check_string)
+ * Returns `{ userId, username }` or throws if invalid / expired (> 24h).
+ */
+export async function verifyTelegramInitData(initData, botToken, nowSec = Math.floor(Date.now() / 1000)) {
+  if (!initData || !botToken) {
+    throw new Error('Missing Telegram initData authentication');
+  }
+  const params = new URLSearchParams(initData);
+  const hash = params.get('hash') ?? '';
+  if (!/^[0-9a-f]{64}$/i.test(hash)) {
+    throw new Error('Malformed Telegram initData hash');
+  }
+  const authDate = Number(params.get('auth_date') ?? '0');
+  if (!Number.isFinite(authDate) || nowSec - authDate > 86_400 || authDate > nowSec + 300) {
+    throw new Error('Telegram initData expired; reopen the Mini App');
+  }
+
+  const pairs = [];
+  for (const [k, v] of params.entries()) {
+    if (k !== 'hash') pairs.push([k, v]);
+  }
+  pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  const dataCheckString = pairs.map(([k, v]) => `${k}=${v}`).join('\n');
+
+  const enc = new TextEncoder();
+  const webAppKey = await globalThis.crypto.subtle.importKey(
+    'raw',
+    enc.encode('WebAppData'),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const secretBytes = new Uint8Array(
+    await globalThis.crypto.subtle.sign('HMAC', webAppKey, enc.encode(botToken))
+  );
+  const dataKey = await globalThis.crypto.subtle.importKey(
+    'raw',
+    secretBytes,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const computedHex = bytesToHex(
+    new Uint8Array(await globalThis.crypto.subtle.sign('HMAC', dataKey, enc.encode(dataCheckString)))
+  );
+
+  if (!timingSafeEqualStr(computedHex.toLowerCase(), hash.toLowerCase())) {
+    throw new Error('Invalid Telegram initData signature');
+  }
+
+  const userJson = params.get('user');
+  if (!userJson) throw new Error('Missing user payload in Telegram initData');
+  const user = JSON.parse(userJson);
+  if (!user?.id) throw new Error('Missing user.id in Telegram initData');
+  return {
+    userId: String(user.id),
+    username: typeof user.username === 'string' ? user.username : '',
+  };
 }
 
 async function readJsonLimited(request, maxBytes = 65536) {
@@ -137,6 +222,15 @@ export function createWorkerHandler({
     };
   }
 
+  async function tgSend(token, method, payload) {
+    const res = await fetchImpl(`https://api.telegram.org/bot${token}/${method}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return res.json();
+  }
+
   async function defaultSponsorTx({ cfg, targetW5, bodyCell, needsInit }) {
     const authHeaders = cfg.tonapiKey ? { Authorization: `Bearer ${cfg.tonapiKey}` } : {};
     const sponsorAddr = cfg.sponsorWallet.address.toString({
@@ -199,15 +293,6 @@ export function createWorkerHandler({
     const botUsername = String(env.TELEGRAM_BOT_USERNAME ?? 'obvelxyz_bot').replace(/^@/, '');
     const tonapiKey = String(env.TONAPI_KEY ?? '').trim();
 
-    const tgApi = async (method, payload) => {
-      const res = await fetchImpl(`https://api.telegram.org/bot${token}/${method}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      return res.json();
-    };
-
     const fetchLiveScamFn = async (addr) => {
       try {
         const headers = tonapiKey ? { Authorization: `Bearer ${tonapiKey}` } : {};
@@ -227,31 +312,37 @@ export function createWorkerHandler({
     if (update.message?.text) {
       const chatId = update.message.chat.id;
       const userId = String(update.message.from?.id ?? '');
+      const username = String(update.message.from?.username ?? '');
       const text = update.message.text.trim();
 
       if (text.startsWith('/link ')) {
         const meta = text.slice(6).trim();
         try {
           sdk.deriveStealthPayment(meta, 'mainnet');
-          await doCall(stub, '/bot/set-user', { userId, metaAddress: meta });
-          await tgApi('sendMessage', {
+          await doCall(stub, '/bot/set-user', { userId, metaAddress: meta, username });
+          const handleHint = username
+            ? `\nShort link active: \`${appUrl}/?to=${username.toLowerCase()}\``
+            : '';
+          await tgSend(token, 'sendMessage', {
             chat_id: chatId,
-            text: `✅ Public Private ID linked.\nNow type \`@${botUsername} 50\` in any chat to send a fresh one-time stealth invoice.`,
+            text:
+              `✅ Public Private ID linked.${handleHint}\n` +
+              `Type \`@${botUsername} 50\` in any chat to send a fresh one-time stealth invoice — you'll get a ping here automatically when paid.`,
             parse_mode: 'Markdown',
           });
         } catch {
-          await tgApi('sendMessage', {
+          await tgSend(token, 'sendMessage', {
             chat_id: chatId,
             text: 'Invalid st:ton: Private ID. Copy it from Obvel -> Receive -> Private ID.',
           });
         }
       } else {
-        await tgApi('sendMessage', {
+        await tgSend(token, 'sendMessage', {
           chat_id: chatId,
           text:
             '*Obvel — Private payments on TON*\n\n' +
             '• Open the app to receive or send privately\n' +
-            '• Send `/link st:ton:...` to enable inline invoices in any chat\n' +
+            '• Send `/link st:ton:...` to enable inline invoices & payment alerts\n' +
             `• Type \`@${botUsername} <TON address>\` in any chat for instant scam checks`,
           parse_mode: 'Markdown',
           reply_markup: {
@@ -263,10 +354,8 @@ export function createWorkerHandler({
 
     if (update.inline_query) {
       const iq = update.inline_query;
-      const stored = await doCall(
-        stub,
-        `/bot/get-user?userId=${encodeURIComponent(String(iq.from?.id ?? ''))}`
-      );
+      const uid = String(iq.from?.id ?? '');
+      const stored = await doCall(stub, `/bot/get-user?userId=${encodeURIComponent(uid)}`);
       const results = await buildInlineResults({
         query: iq.query,
         userMetaAddress: stored.metaAddress,
@@ -275,7 +364,20 @@ export function createWorkerHandler({
         appUrl,
         botUsername,
       });
-      await tgApi('answerInlineQuery', {
+
+      // Auto-watch freshly derived inline invoice addresses for payment alerts (zero custody)
+      const firstUrl = results?.[0]?.reply_markup?.inline_keyboard?.[1]?.[0]?.url ?? '';
+      if (stored.metaAddress && firstUrl.startsWith('ton://transfer/')) {
+        const derivedAddr = firstUrl.slice('ton://transfer/'.length).split('?')[0];
+        if (derivedAddr) {
+          await doCall(stub, '/alerts/watch', {
+            userId: uid,
+            entries: [{ address: derivedAddr, label: String(iq.query ?? '').trim().slice(0, 32) }],
+          });
+        }
+      }
+
+      await tgSend(token, 'answerInlineQuery', {
         inline_query_id: iq.id,
         results,
         cache_time: 0,
@@ -286,7 +388,120 @@ export function createWorkerHandler({
     return jsonResponse({ ok: true });
   }
 
+  /**
+   * Periodic zero-custody balance sweep (Cloudflare Cron Trigger).
+   * Uses a single `POST /v2/accounts/_bulk` request to check all watched public stealth addresses,
+   * and queries `/jettons` ONLY for addresses whose balance changed — keeping Free Plan subrequests tiny.
+   */
+  async function runAlertSweep(env) {
+    const token = String(env.TELEGRAM_BOT_TOKEN ?? '').trim();
+    if (!token) return { checked: 0, notified: 0 };
+
+    const cfg = resolveRelayerConfig(env);
+    const stub = getStateStub(env);
+    const appUrl = String(env.OBVEL_APP_URL ?? 'https://obvel.xyz').replace(/\/+$/, '');
+    const usdtMasterRaw = cfg.isTestnet ? USDT_MASTER_TESTNET_RAW : USDT_MASTER_MAINNET_RAW;
+    const authHeaders = cfg.tonapiKey ? { Authorization: `Bearer ${cfg.tonapiKey}` } : {};
+
+    const { items = [] } = await doCall(stub, '/alerts/list?limit=35');
+    if (items.length === 0) return { checked: 0, notified: 0 };
+
+    // Normalize addresses to raw format for bulk lookup
+    const parsed = [];
+    for (const item of items) {
+      try {
+        const a = Address.parse(item.address);
+        parsed.push({ item, raw: a.toRawString().toLowerCase(), friendly: item.address });
+      } catch {
+        // skip malformed
+      }
+    }
+    if (parsed.length === 0) return { checked: 0, notified: 0 };
+
+    const uniqueRaw = [...new Set(parsed.map((p) => p.raw))];
+    const bulkRes = await fetchImpl(`${cfg.tonapiBase}/v2/accounts/_bulk`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...authHeaders },
+      body: JSON.stringify({ account_ids: uniqueRaw }),
+    });
+    if (!bulkRes.ok) return { checked: parsed.length, notified: 0, error: `bulk ${bulkRes.status}` };
+    const bulkJson = await bulkRes.json();
+    const balByRaw = new Map();
+    for (const acc of bulkJson.accounts ?? []) {
+      const r = String(acc.address ?? '').toLowerCase();
+      balByRaw.set(r, BigInt(acc.balance ?? '0'));
+    }
+
+    let notified = 0;
+    let jettonFetches = 0;
+
+    for (const entry of parsed) {
+      const prevTon = BigInt(entry.item.last_ton_nano ?? '0');
+      const prevUsdt = BigInt(entry.item.last_usdt_micro ?? '0');
+      const curTon = balByRaw.get(entry.raw) ?? 0n;
+
+      // Both GRAM deposits AND TEP-74 USDT transfer_notifications (>=1 nanoGRAM) increase curTon
+      if (curTon <= prevTon) continue;
+
+      let curUsdt = prevUsdt;
+      if (jettonFetches < 20) {
+        jettonFetches++;
+        try {
+          const jRes = await fetchImpl(
+            `${cfg.tonapiBase}/v2/accounts/${encodeURIComponent(entry.raw)}/jettons`,
+            { headers: authHeaders }
+          );
+          if (jRes.ok) {
+            const jData = await jRes.json();
+            const usdtHit = (jData.balances ?? []).find(
+              (b) => String(b.jetton?.address ?? '').toLowerCase() === usdtMasterRaw
+            );
+            if (usdtHit) curUsdt = BigInt(usdtHit.balance ?? '0');
+          }
+        } catch {
+          // ignore transient jetton lookup error
+        }
+      }
+
+      const deltaUsdt = curUsdt > prevUsdt ? curUsdt - prevUsdt : 0n;
+      const deltaTon = curTon > prevTon ? curTon - prevTon : 0n;
+
+      // Record updated balances FIRST in SQLite so retries never double-notify
+      await doCall(stub, '/alerts/update-balance', {
+        userId: entry.item.user_id,
+        address: entry.item.address,
+        lastTonNano: curTon.toString(),
+        lastUsdtMicro: curUsdt.toString(),
+      });
+
+      const lines = [];
+      if (deltaUsdt > 0n) lines.push(`+$${formatUnits(deltaUsdt, 6, 2)} USDT`);
+      // Ignore 1-nanoGRAM TEP-74 notification dust when USDT arrived
+      if (deltaTon >= 1_000_000n) lines.push(`+${formatUnits(deltaTon, 9, 3)} GRAM`);
+      if (lines.length === 0) continue;
+
+      const labelPart = entry.item.label ? `\nNote: ${entry.item.label}` : '';
+      await tgSend(token, 'sendMessage', {
+        chat_id: entry.item.user_id,
+        text:
+          `*Payment received privately*\n` +
+          `${lines.join(' · ')} → \`${shortAddr(entry.friendly)}\`${labelPart}`,
+        parse_mode: 'Markdown',
+        reply_markup: {
+          inline_keyboard: [[{ text: 'Open Obvel to withdraw', web_app: { url: appUrl } }]],
+        },
+      });
+      notified++;
+    }
+
+    return { checked: parsed.length, notified };
+  }
+
   return {
+    runAlertSweep,
+    async scheduled(_event, env) {
+      await runAlertSweep(env);
+    },
     async fetch(request, env) {
       if (request.method === 'OPTIONS') {
         return new Response(null, { status: 204, headers: CORS_HEADERS });
@@ -304,6 +519,77 @@ export function createWorkerHandler({
         }
       }
 
+      // Public Handle Resolution (`GET /v1/handle/:handle`)
+      if (request.method === 'GET' && url.pathname.startsWith('/v1/handle/')) {
+        const handle = decodeURIComponent(url.pathname.slice('/v1/handle/'.length)).trim();
+        const found = await doCall(stub, `/handles/get?handle=${encodeURIComponent(handle)}`);
+        if (!found.found) {
+          return jsonResponse({ error: 'Handle not found' }, 404);
+        }
+        return jsonResponse({ handle: found.handle, meta_address: found.metaAddress });
+      }
+
+      // Claim Handle (`POST /v1/handle/claim`, authenticated via Telegram initData HMAC)
+      if (request.method === 'POST' && url.pathname === '/v1/handle/claim') {
+        try {
+          const token = String(env.TELEGRAM_BOT_TOKEN ?? '').trim();
+          const body = await readJsonLimited(request);
+          const initData = request.headers.get('x-telegram-init-data') || String(body.initData ?? '');
+          const auth = await verifyTelegramInitData(initData, token);
+          const metaAddress = String(body.meta_address ?? '').trim();
+          getWasmSdk().deriveStealthPayment(metaAddress, 'mainnet');
+          const res = await doCall(stub, '/handles/claim', {
+            userId: auth.userId,
+            handle: body.handle || auth.username,
+            metaAddress,
+          });
+          if (!res.ok) return jsonResponse({ error: res.error }, 400);
+          return jsonResponse({ ok: true, handle: res.handle });
+        } catch (err) {
+          return jsonResponse({ error: err instanceof Error ? err.message : String(err) }, 401);
+        }
+      }
+
+      // Zero-Custody Payment Alerts Watch (`POST /v1/alerts/watch`, authenticated via Telegram initData HMAC)
+      if (request.method === 'POST' && url.pathname === '/v1/alerts/watch') {
+        try {
+          const token = String(env.TELEGRAM_BOT_TOKEN ?? '').trim();
+          const body = await readJsonLimited(request);
+          const initData = request.headers.get('x-telegram-init-data') || String(body.initData ?? '');
+          const auth = await verifyTelegramInitData(initData, token);
+          const rawList = Array.isArray(body.addresses) ? body.addresses : [];
+          const entries = [];
+          for (const item of rawList.slice(0, 16)) {
+            const addrStr = typeof item === 'string' ? item : String(item?.address ?? '');
+            Address.parse(addrStr); // validate TON address format
+            entries.push({
+              address: addrStr.trim(),
+              label: typeof item === 'object' && item?.label ? String(item.label) : '',
+              lastTonNano: typeof item === 'object' && item?.lastTonNano ? String(item.lastTonNano) : '0',
+              lastUsdtMicro:
+                typeof item === 'object' && item?.lastUsdtMicro ? String(item.lastUsdtMicro) : '0',
+            });
+          }
+          const res = await doCall(stub, '/alerts/watch', { userId: auth.userId, entries });
+          return jsonResponse({ ok: true, watched: res.count ?? entries.length });
+        } catch (err) {
+          return jsonResponse({ error: err instanceof Error ? err.message : String(err) }, 401);
+        }
+      }
+
+      // Disable Payment Alerts (`DELETE /v1/alerts/watch`, authenticated via Telegram initData HMAC)
+      if (request.method === 'DELETE' && url.pathname === '/v1/alerts/watch') {
+        try {
+          const token = String(env.TELEGRAM_BOT_TOKEN ?? '').trim();
+          const initData = request.headers.get('x-telegram-init-data') ?? '';
+          const auth = await verifyTelegramInitData(initData, token);
+          await doCall(stub, '/alerts/clear', { userId: auth.userId });
+          return jsonResponse({ ok: true, watched: 0 });
+        } catch (err) {
+          return jsonResponse({ error: err instanceof Error ? err.message : String(err) }, 401);
+        }
+      }
+
       const cfg = resolveRelayerConfig(env);
 
       // Health check
@@ -315,6 +601,9 @@ export function createWorkerHandler({
           network: cfg.isTestnet ? 'testnet' : 'mainnet',
           relayerEnabled: Boolean(cfg.relayAddress),
           botEnabled: Boolean(env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_WEBHOOK_SECRET),
+          alertsEnabled: Boolean(env.TELEGRAM_BOT_TOKEN),
+          watchedAddresses: stats.watchedCount ?? 0,
+          registeredHandles: stats.handleCount ?? 0,
           relayAddress: cfg.relayAddress
             ? cfg.relayAddress.toString({ testOnly: cfg.isTestnet, bounceable: false })
             : null,
@@ -408,7 +697,6 @@ export function createWorkerHandler({
             walletId: { networkGlobalId: cfg.isTestnet ? -3 : -239 },
           });
 
-          // Pre-flight on-chain Jetton balance, master allowlist & seqno check BEFORE sponsoring gas
           const verifyFn =
             verifyOnChainStateOverride ??
             ((args) =>
@@ -426,7 +714,6 @@ export function createWorkerHandler({
             expectedSeqno: verified.seqno,
           });
 
-          // Atomic Durable Object reservation: blocks concurrent replay + enforces UTC 24h gas cap
           const replayKey = `${pubkeyHex}:${verified.seqno}`;
           const reservation = await doCall(stub, '/reserve-relay', {
             replayKey,
