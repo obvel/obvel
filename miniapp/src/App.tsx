@@ -389,7 +389,7 @@ export default function App() {
           let payAsset = qs.get('asset')?.trim().toLowerCase() ?? '';
           const payNet = qs.get('net')?.trim().toLowerCase();
           const verifyParam = qs.get('verify')?.trim() ?? '';
-          const checkParam = qs.get('check')?.trim() ?? '';
+          let checkParam = qs.get('check')?.trim() ?? '';
           const tabParam = qs.get('tab')?.trim().toLowerCase() ?? '';
 
           const startParam = getTelegramStartParam();
@@ -399,6 +399,8 @@ export default function App() {
             payMeta = rawMeta.startsWith('st:ton:') ? rawMeta : `st:ton:${rawMeta}`;
             if (parts[1]) payAmt = parts[1];
             if (parts[2]) payAsset = parts[2].toLowerCase();
+          } else if (!checkParam && startParam && startParam.startsWith('chk_')) {
+            checkParam = startParam.slice(4).trim();
           }
 
           if (verifyParam && verifyParam.startsWith('obvel-rcpt:')) {

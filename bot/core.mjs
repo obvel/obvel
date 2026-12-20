@@ -83,6 +83,10 @@ export async function buildInlineResults({
       ? `⚠️ *Do not send* to \`${maybeAddr}\`\nFlagged as a known TON scam/drainer address.\nChecked via Obvel`
       : `✅ *Looks safe:* \`${shortAddr(maybeAddr)}\`\nNo scam flags found on TON.`;
 
+    const checkUrl = /^[A-Za-z0-9_-]{48}$/.test(maybeAddr)
+      ? `https://t.me/${botUsername}/app?startapp=chk_${maybeAddr}`
+      : `${appUrl}/?tab=check&check=${encodeURIComponent(maybeAddr)}`;
+
     return [
       {
         type: 'article',
@@ -91,9 +95,7 @@ export async function buildInlineResults({
         description: desc,
         input_message_content: { message_text: text, parse_mode: 'Markdown' },
         reply_markup: {
-          inline_keyboard: [
-            [{ text: 'Check in Obvel', url: `${appUrl}/?tab=check&check=${encodeURIComponent(maybeAddr)}` }],
-          ],
+          inline_keyboard: [[{ text: 'Check in Obvel', url: checkUrl }]],
         },
       },
     ];
@@ -108,10 +110,10 @@ export async function buildInlineResults({
         title: 'Link your Obvel Private ID first',
         description: `Open @${botUsername} and send /link st:ton:... (public ID only — zero custody)`,
         input_message_content: {
-          message_text: `Receive private USDT & TON payments without exposing your main wallet: ${appUrl}`,
+          message_text: `Receive private USDT & TON payments without exposing your main wallet: https://t.me/${botUsername}/app`,
         },
         reply_markup: {
-          inline_keyboard: [[{ text: 'Open Obvel', url: appUrl }]],
+          inline_keyboard: [[{ text: 'Open Obvel', url: `https://t.me/${botUsername}/app` }]],
         },
       },
     ];
