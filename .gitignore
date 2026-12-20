@@ -13,4 +13,6 @@ miniapp/node_modules
 miniapp/dist
 miniapp/src/wasm
 pkg/
+.env
+bot/users.json
 .DS_Store

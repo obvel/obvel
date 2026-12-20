@@ -1,0 +1,60 @@
+services:
+  indexer:
+    build:
+      context: .
+      dockerfile: Dockerfile.services
+    command: ["node", "indexer/server.mjs"]
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      PORT: "8787"
+      OBVEL_INDEXER_DATA: "/data/indexer"
+      TONAPI_MAINNET_URL: "${TONAPI_MAINNET_URL:-https://tonapi.io}"
+      TONAPI_TESTNET_URL: "${TONAPI_TESTNET_URL:-https://testnet.tonapi.io}"
+    volumes:
+      - obvel-data:/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  relayer:
+    build:
+      context: .
+      dockerfile: Dockerfile.services
+    command: ["node", "relayer/server.mjs"]
+    restart: unless-stopped
+    ports:
+      - "8788:8788"
+    environment:
+      PORT: "8788"
+      OBVEL_NETWORK: "${OBVEL_NETWORK:-mainnet}"
+      RELAYER_SEED_HEX: "${RELAYER_SEED_HEX:?Set RELAYER_SEED_HEX in .env}"
+      RELAYER_MIN_COMMISSION_MICRO: "${RELAYER_MIN_COMMISSION_MICRO:-350000}"
+      RELAYER_FEE_BPS: "${RELAYER_FEE_BPS:-15}"
+      MAX_DAILY_SPONSOR_TON: "${MAX_DAILY_SPONSOR_TON:-10}"
+      TONAPI_URL: "${TONAPI_URL:-https://tonapi.io}"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8788/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  bot:
+    build:
+      context: .
+      dockerfile: Dockerfile.services
+    command: ["node", "bot/server.mjs"]
+    restart: unless-stopped
+    profiles: ["bot"]
+    environment:
+      TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:?Set TELEGRAM_BOT_TOKEN in .env}"
+      OBVEL_APP_URL: "${OBVEL_APP_URL:-https://obvel.xyz}"
+      OBVEL_BOT_USERS_FILE: "/data/bot-users.json"
+    volumes:
+      - obvel-data:/data
+
+volumes:
+  obvel-data:
