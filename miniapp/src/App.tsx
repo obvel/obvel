@@ -19,7 +19,6 @@ import {
   Users,
   ChevronDown,
   ChevronUp,
-  Link2,
   Eye,
   ExternalLink,
   AlertTriangle,
@@ -794,7 +793,7 @@ export default function App() {
 
   const handleBurnerAction = async (pocket: BurnerPocket) => {
     const b = balances[pocket.non_bounceable];
-    const hasFunds = Boolean(b && (b.usdtMicro > 0n || b.tonNano > 15_000_000n));
+    const hasFunds = Boolean(b && (b.jettons.length > 0 || b.tonNano > 15_000_000n));
 
     if (!hasFunds) {
       haptic('light');
@@ -1083,6 +1082,7 @@ export default function App() {
   const totals = useMemo(() => {
     let usdtMicro = 0n;
     let tonNano = 0n;
+    let otherJettonLabel: string | null = null;
     const seen = new Set<string>();
     for (const item of [...netInvoices, ...netBurners]) {
       if (seen.has(item.non_bounceable)) continue;
@@ -1091,11 +1091,16 @@ export default function App() {
       if (b) {
         usdtMicro += b.usdtMicro;
         tonNano += b.tonNano;
+        if (!otherJettonLabel) {
+          const nonUsdt = b.jettons.find((j) => j.symbol !== 'USDT');
+          if (nonUsdt) otherJettonLabel = `${nonUsdt.formatted} ${nonUsdt.symbol}`;
+        }
       }
     }
     return {
       usdt: Number(usdtMicro) / 1e6,
       ton: Number(tonNano) / 1e9,
+      otherJettonLabel,
     };
   }, [netInvoices, netBurners, balances]);
 
@@ -1126,7 +1131,7 @@ export default function App() {
     }
 
     const bal = balances[withdrawTarget.non_bounceable];
-    if (!bal || (bal.usdtMicro === 0n && bal.tonNano <= 15_000_000n)) {
+    if (!bal || (bal.jettons.length === 0 && bal.tonNano <= 15_000_000n)) {
       setWithdrawErr('No withdrawable funds found on this address yet.');
       haptic('warning');
       return;
@@ -1422,63 +1427,31 @@ export default function App() {
                   }}
                 >
                   <Share2 size={16} />
-                  Share link
+                  Share invoice
                 </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() =>
-                    copyText('copy', activeInvoice.non_bounceable, 'Private address copied')
-                  }
-                >
-                  {copied === 'copy' ? <Check size={16} /> : <Copy size={16} />}
-                  {copied === 'copy' ? 'Copied' : 'Copy'}
-                </button>
-              </div>
-
-              {keys && (
-                <div className="subtle-actions">
+                {keys && (
                   <button
                     type="button"
-                    className="subtle-link"
+                    className="btn btn-secondary"
                     onClick={() =>
                       copyText('meta', keys.meta_address, 'Private ID copied')
                     }
                   >
-                    {copied === 'meta' ? <Check size={13} color="var(--ok)" /> : <Copy size={13} />}
-                    {copied === 'meta' ? 'ID copied' : 'Copy private ID'}
+                    {copied === 'meta' ? <Check size={16} /> : <Copy size={16} />}
+                    {copied === 'meta' ? 'Copied' : 'Private ID'}
                   </button>
-                  <span className="subtle-sep" aria-hidden="true" />
-                  <button
-                    type="button"
-                    className="subtle-link"
-                    onClick={() => {
-                      const base = `${window.location.origin}${window.location.pathname}`;
-                      const url = `${base}?pay=${encodeURIComponent(keys.meta_address)}${
-                        amount ? `&amount=${encodeURIComponent(amount.trim())}` : ''
-                      }&asset=${receiveAsset}&net=${isTestnet ? 'testnet' : 'mainnet'}`;
-                      copyText('paylink', url, 'Payment link copied');
-                    }}
-                  >
-                    {copied === 'paylink' ? (
-                      <Check size={13} color="var(--ok)" />
-                    ) : (
-                      <Link2 size={13} />
-                    )}
-                    {copied === 'paylink' ? 'Link copied' : 'Payment link'}
-                  </button>
-                </div>
-              )}
+                )}
+              </div>
 
               <p
                 style={{
                   textAlign: 'center',
                   fontSize: 12.5,
                   color: 'var(--ink-faint)',
-                  marginTop: 12,
+                  marginTop: 14,
                 }}
               >
-                Senders never see your main wallet or balance.
+                Accepts USDT, TON, and any TON token or NFT privately.
               </p>
             </section>
           )}
@@ -1801,14 +1774,18 @@ export default function App() {
             <section>
               <div className="balance-hero">
                 <div className="balance-number">
-                  {totals.usdt === 0 && totals.ton > 0
+                  {totals.usdt > 0
+                    ? `$${totals.usdt.toFixed(2)}`
+                    : totals.otherJettonLabel
+                    ? totals.otherJettonLabel
+                    : totals.ton > 0
                     ? `${totals.ton.toFixed(3)} TON`
-                    : `$${totals.usdt.toFixed(2)}`}
+                    : '$0.00'}
                 </div>
                 <div className="balance-sub">
                   <span>
                     {keys.watchOnly && 'Watch-only · '}
-                    {totals.usdt > 0 && totals.ton > 0
+                    {(totals.usdt > 0 || totals.otherJettonLabel) && totals.ton > 0
                       ? `${totals.ton.toFixed(3)} TON · `
                       : ''}
                     {isTestnet ? 'Testnet balance' : 'Private balance'}
@@ -1832,7 +1809,9 @@ export default function App() {
                 </div>
               </div>
 
-              {(totals.usdt > 0 || totals.ton > 0) && !keys.watchOnly && !backupConfirmed && (
+              {(totals.usdt > 0 || totals.ton > 0 || Boolean(totals.otherJettonLabel)) &&
+                !keys.watchOnly &&
+                !backupConfirmed && (
                 <div
                   className="sheet"
                   style={{
@@ -1937,9 +1916,15 @@ export default function App() {
                     </div>
                   )}
                   <p style={{ fontSize: 12.5, color: 'var(--ink-dim)', margin: '10px 0 14px' }}>
-                    {balances[withdrawTarget.non_bounceable]?.usdtMicro > 0n
-                      ? 'No TON needed — network fee is covered automatically from USDT.'
-                      : 'Sweeps the full TON balance to your destination wallet.'}
+                    {(() => {
+                      const topJ = balances[withdrawTarget.non_bounceable]?.jettons[0];
+                      if (topJ) {
+                        return topJ.gaslessSupported && !isTestnet
+                          ? `No TON needed — network fee is covered automatically from ${topJ.symbol}.`
+                          : `Transfers ${topJ.formatted} ${topJ.symbol} using TON gas on this address.`;
+                      }
+                      return 'Sweeps the full TON balance to your destination wallet.';
+                    })()}
                   </p>
                   {withdrawErr && (
                     <div style={{ color: 'var(--risk)', fontSize: 13, marginBottom: 10 }}>
@@ -2019,7 +2004,8 @@ export default function App() {
                 <div className="list" style={{ marginTop: 4 }}>
                   {netInvoices.slice(0, 6).map((inv, idx) => {
                     const b = balances[inv.non_bounceable];
-                    const canWithdraw = Boolean(b && (b.usdtMicro > 0n || b.tonNano > 15_000_000n));
+                    const topJ = b?.jettons[0];
+                    const canWithdraw = Boolean(b && (b.jettons.length > 0 || b.tonNano > 15_000_000n));
                     return (
                       <div key={inv.id} className="list-row">
                         <div>
@@ -2085,8 +2071,10 @@ export default function App() {
                           <div className="list-val" style={{ minWidth: 54 }}>
                             {refreshing && !b
                               ? '…'
-                              : b && b.usdtMicro > 0n
-                              ? `$${b.usdtFormatted}`
+                              : topJ
+                              ? topJ.symbol === 'USDT'
+                                ? `$${topJ.formatted}`
+                                : `${topJ.formatted} ${topJ.symbol}`
                               : b && b.tonNano > 0n
                               ? `${b.tonFormatted} TON`
                               : 'Waiting'}
@@ -2131,7 +2119,8 @@ export default function App() {
 
                   {netBurners.map((p) => {
                     const b = balances[p.non_bounceable];
-                    const hasFunds = Boolean(b && (b.usdtMicro > 0n || b.tonNano > 15_000_000n));
+                    const topJ = b?.jettons[0];
+                    const hasFunds = Boolean(b && (b.jettons.length > 0 || b.tonNano > 15_000_000n));
                     return (
                       <div key={p.id} className="burner-card">
                         <div className="burner-head">
@@ -2140,8 +2129,10 @@ export default function App() {
                             <div className="list-muted">{shortAddr(p.non_bounceable)}</div>
                           </div>
                           <span className="burner-status">
-                            {b && b.usdtMicro > 0n
-                              ? `$${b.usdtFormatted}`
+                            {topJ
+                              ? topJ.symbol === 'USDT'
+                                ? `$${topJ.formatted}`
+                                : `${topJ.formatted} ${topJ.symbol}`
                               : b && b.tonNano > 0n
                               ? `${b.tonFormatted} TON`
                               : 'Empty'}
