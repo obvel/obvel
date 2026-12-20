@@ -757,7 +757,7 @@ body {
 .dock {
   position: relative;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   padding: 5px;
   border-radius: 999px;
   background: var(--dock-bg);
@@ -774,7 +774,7 @@ body {
   top: 5px;
   bottom: 5px;
   left: 5px;
-  width: calc((100% - 10px) / 3);
+  width: calc((100% - 10px) / 4);
   border-radius: 999px;
   background: var(--dock-pill);
   border: 1px solid rgba(255, 255, 255, 0.08);

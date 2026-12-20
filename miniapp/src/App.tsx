@@ -9,6 +9,8 @@ import {
   Share2,
   RefreshCw,
   ArrowUpRight,
+  Send,
+  Radar,
   Lock,
   Shield,
   QrCode,
@@ -18,7 +20,9 @@ import {
   Users,
   ChevronDown,
   ChevronUp,
+  Link2,
 } from 'lucide-react';
+import { toNano } from '@ton/core';
 import wasmUrl from './wasm/stealth_wasm_bg.wasm?url';
 import initWasm, {
   build_scam_bloom,
@@ -44,8 +48,14 @@ import {
   withdrawStealthWallet,
   type StealthBalances,
 } from './gasless';
+import {
+  TESTNET_REGISTRY_ADDRESS,
+  buildAnnouncePayloadBase64,
+  fetchLiveRegistryEvents,
+} from './registry';
+import { scanPackedInWorker } from './scannerClient';
 
-type Tab = 'receive' | 'check' | 'balance';
+type Tab = 'receive' | 'send' | 'check' | 'balance';
 type BalanceSubTab = 'payments' | 'burners';
 
 interface KeyBundle {
@@ -69,6 +79,8 @@ interface SavedInvoice extends StealthPayment {
   note: string;
   isTestnet: boolean;
   createdAt: number;
+  discoveredOnChain?: boolean;
+  txHash?: string;
 }
 
 interface BurnerPocket extends StealthPayment {
@@ -142,6 +154,23 @@ export default function App() {
   const [qrSvg, setQrSvg] = useState('');
   const [copied, setCopied] = useState<string | null>(null);
   const [sheen, setSheen] = useState({ mx: '50%', my: '0%' });
+
+  // Send to st:ton:... (2-way private transfer + live Testnet registry announcement)
+  const [sendMeta, setSendMeta] = useState('');
+  const [sendAmount, setSendAmount] = useState('0.2');
+  const [sendNote, setSendNote] = useState('');
+  const [sendDerived, setSendDerived] = useState<StealthPayment | null>(null);
+  const [sendMetaErr, setSendMetaErr] = useState<string | null>(null);
+  const [sendingPrivate, setSendingPrivate] = useState(false);
+  const [sendDone, setSendDone] = useState<{
+    stealthAddress: string;
+    amountTon: string;
+    viewTag: number;
+  } | null>(null);
+
+  // Live Registry Web Worker Scanner
+  const [scanningRegistry, setScanningRegistry] = useState(false);
+  const [registryStatus, setRegistryStatus] = useState<string | null>(null);
 
   // Check (TON addresses + Obvel receipts)
   const [checkInput, setCheckInput] = useState('');
@@ -290,6 +319,26 @@ export default function App() {
         const list = existingInv.length > 0 ? existingInv : [initial];
         persistInvoices(list);
         setActiveInvoice(list[0]);
+
+        // Support shareable payment links: ?pay=st:ton:...&amount=0.25&net=testnet
+        try {
+          const qs = new URLSearchParams(window.location.search);
+          const payMeta = qs.get('pay')?.trim();
+          const payAmt = qs.get('amount')?.trim();
+          const payNet = qs.get('net')?.trim().toLowerCase();
+          if (payMeta && payMeta.startsWith('st:ton:')) {
+            const useTestnet = payNet !== 'mainnet';
+            setIsTestnet(useTestnet);
+            setSendMeta(payMeta);
+            if (payAmt) setSendAmount(payAmt);
+            setTab('send');
+          } else if (payNet === 'testnet') {
+            setIsTestnet(true);
+          }
+        } catch {
+          // ignore malformed query string
+        }
+
         setReady(true);
       } catch (err) {
         if (!cancelled) {
@@ -345,11 +394,199 @@ export default function App() {
     }
   }, [netInvoices, netBurners, isTestnet]);
 
+  // Live derive one-time stealth W5 address whenever sender pastes a valid `st:ton:...` meta-address
+  const rerollSendDerivation = useCallback(
+    (metaStr: string, testnetFlag: boolean) => {
+      const trimmed = metaStr.trim();
+      if (!trimmed) {
+        setSendDerived(null);
+        setSendMetaErr(null);
+        return;
+      }
+      if (!ready) return;
+      try {
+        const pay = create_stealth_payment(trimmed, testnetFlag) as StealthPayment;
+        setSendDerived(pay);
+        setSendMetaErr(null);
+      } catch {
+        setSendDerived(null);
+        setSendMetaErr('Invalid st:ton: stealth meta-address');
+      }
+    },
+    [ready]
+  );
+
+  useEffect(() => {
+    rerollSendDerivation(sendMeta, isTestnet);
+  }, [sendMeta, isTestnet, rerollSendDerivation]);
+
+  // Scan live Testnet StealthAnnouncementRegistry in off-main-thread Web Worker
+  const scanLiveRegistry = useCallback(
+    async (keysOverride?: KeyBundle, testnetOverride?: boolean) => {
+      const activeKeys = keysOverride ?? keys;
+      const net = testnetOverride ?? isTestnet;
+      if (!activeKeys || !ready) return;
+      if (!net) {
+        setRegistryStatus('On-chain registry is live on Testnet (v0.1.0-alpha).');
+        return;
+      }
+
+      setScanningRegistry(true);
+      setRegistryStatus('Fetching live Testnet registry events…');
+      try {
+        const fetched = await fetchLiveRegistryEvents({ isTestnet: true, limit: 100 });
+        if (!fetched.supported) {
+          setRegistryStatus(fetched.reason ?? 'Registry unavailable on this network.');
+          return;
+        }
+        if (fetched.events.length === 0) {
+          setRegistryStatus('0 events found on Testnet registry.');
+          return;
+        }
+
+        const scanRes = await scanPackedInWorker({
+          metaAddress: activeKeys.meta_address,
+          viewScalarHex: activeKeys.view_scalar_hex,
+          packed: fetched.packed,
+          isTestnet: true,
+        });
+
+        let newlyDiscovered = 0;
+        const discoveredList: SavedInvoice[] = [];
+        for (const m of scanRes.matches) {
+          const ev = fetched.events[m.index];
+          if (!ev) continue;
+          discoveredList.push({
+            id: `reg-${ev.txHash || m.raw_address}`,
+            ephemeral_pubkey_hex: ev.ephemeralPubkeyHex,
+            view_tag: ev.viewTag,
+            stealth_pubkey_hex: m.stealth_pubkey_hex,
+            raw_address: m.raw_address,
+            non_bounceable: m.non_bounceable,
+            bounceable: m.bounceable,
+            amount: '',
+            note: ev.metadataText || 'Discovered on-chain',
+            isTestnet: true,
+            createdAt: ev.timestamp ? ev.timestamp * 1000 : Date.now(),
+            discoveredOnChain: true,
+            txHash: ev.txHash,
+          });
+        }
+
+        if (discoveredList.length > 0) {
+          setSavedInvoices((prev) => {
+            const existing = new Set(prev.map((p) => p.non_bounceable));
+            const additions = discoveredList.filter((d) => !existing.has(d.non_bounceable));
+            newlyDiscovered = additions.length;
+            if (additions.length === 0) return prev;
+            const merged = [...additions, ...prev];
+            try {
+              localStorage.setItem(INVOICES_STORAGE, JSON.stringify(merged.slice(0, 30)));
+            } catch {
+              // ignore quota
+            }
+            return merged;
+          });
+          // Fetch live balances for all discovered addresses
+          const entries = await Promise.all(
+            discoveredList.map(async (d) => [
+              d.non_bounceable,
+              await fetchStealthWalletBalances(d.non_bounceable, true),
+            ])
+          );
+          setBalances((prev) => ({ ...prev, ...Object.fromEntries(entries) }));
+        }
+
+        const engine = scanRes.usedWorker ? 'Web Worker' : 'WASM';
+        setRegistryStatus(
+          `Scanned ${scanRes.scannedCount} live events in ${scanRes.scanMs.toFixed(1)} ms (${engine}) · ${scanRes.matches.length} matched${newlyDiscovered > 0 ? ` (${newlyDiscovered} new)` : ''}`
+        );
+        if (newlyDiscovered > 0) {
+          haptic('success');
+          showToast(`Found ${newlyDiscovered} incoming stealth payment${newlyDiscovered > 1 ? 's' : ''}!`);
+        }
+      } catch (err) {
+        setRegistryStatus(err instanceof Error ? err.message : 'Registry scan failed.');
+      } finally {
+        setScanningRegistry(false);
+      }
+    },
+    [keys, isTestnet, ready]
+  );
+
+  // Send 2-message batch via TON Connect: [1] TON payment -> Stealth W5, [2] AnnounceStealth -> Live Testnet Registry
+  const handleSendPrivately = async () => {
+    if (!sendDerived) return;
+    if (!isTestnet) {
+      setSendMetaErr('Switch to Testnet to broadcast to the live v0.1.0-alpha registry.');
+      haptic('warning');
+      return;
+    }
+    const amtNum = Number(sendAmount);
+    if (!Number.isFinite(amtNum) || amtNum < 0.02) {
+      setSendMetaErr('Enter at least 0.02 TON.');
+      haptic('warning');
+      return;
+    }
+    if (!connectedAddr) {
+      tonConnectUI.openModal();
+      return;
+    }
+
+    setSendMetaErr(null);
+    setSendDone(null);
+    setSendingPrivate(true);
+    haptic('medium');
+    try {
+      const stealthHashHex = sendDerived.raw_address.split(':')[1];
+      const announcePayload = buildAnnouncePayloadBase64({
+        ephemeralPubkeyHex: sendDerived.ephemeral_pubkey_hex,
+        viewTag: sendDerived.view_tag,
+        stealthAddrHashHex: stealthHashHex,
+        note: sendNote,
+      });
+
+      await tonConnectUI.sendTransaction({
+        validUntil: Math.floor(Date.now() / 1000) + 300,
+        messages: [
+          {
+            address: sendDerived.non_bounceable,
+            amount: toNano(sendAmount.trim()).toString(),
+          },
+          {
+            address: TESTNET_REGISTRY_ADDRESS,
+            amount: '60000000', // 0.06 TON attached; excess refunded by nativeReserve(0.01) + SendRemainingBalance
+            payload: announcePayload,
+          },
+        ],
+      });
+
+      setSendDone({
+        stealthAddress: sendDerived.non_bounceable,
+        amountTon: sendAmount.trim(),
+        viewTag: sendDerived.view_tag,
+      });
+      haptic('success');
+      showToast('Private transfer & announcement sent!');
+      // Re-roll a fresh ephemeral address so the next send never reuses this one-time wallet
+      rerollSendDerivation(sendMeta, isTestnet);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Transaction rejected or failed.';
+      setSendMetaErr(msg);
+      haptic('error');
+    } finally {
+      setSendingPrivate(false);
+    }
+  };
+
   useEffect(() => {
     if (tab === 'balance' && ready) {
       refreshLiveBalances();
+      if (isTestnet) {
+        scanLiveRegistry();
+      }
     }
-  }, [tab, ready, refreshLiveBalances]);
+  }, [tab, ready, isTestnet, refreshLiveBalances, scanLiveRegistry]);
 
   const handleCardPointerMove = (e: PointerEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -537,6 +774,9 @@ export default function App() {
       persistInvoices([nextInv]);
       haptic('success');
       showToast('Vault restored');
+      if (isTestnet) {
+        scanLiveRegistry(recovered, true);
+      }
     } catch {
       setRestoreErr('Could not restore — check that both keys are valid and distinct.');
       haptic('error');
@@ -718,7 +958,7 @@ export default function App() {
     [activeInvoice]
   );
 
-  const dockIndex = tab === 'receive' ? 0 : tab === 'check' ? 1 : 2;
+  const dockIndex = tab === 'receive' ? 0 : tab === 'send' ? 1 : tab === 'check' ? 2 : 3;
 
   return (
     <div className="app-frame">
@@ -741,6 +981,26 @@ export default function App() {
             <circle cx="140" cy="128" r="28" fill={isTestnet ? 'var(--warn)' : 'var(--ink)'} />
           </svg>
           <span>Obvel</span>
+          <button
+            type="button"
+            className={`preset-pill ${isTestnet ? 'active' : ''}`}
+            style={{
+              marginLeft: 6,
+              padding: '3px 8px',
+              fontSize: 11,
+              color: isTestnet ? 'var(--warn)' : 'var(--ink-dim)',
+            }}
+            onClick={() => {
+              const nextNet = !isTestnet;
+              setIsTestnet(nextNet);
+              haptic('selection');
+              const match = savedInvoices.find((i) => i.isTestnet === nextNet);
+              if (match) setActiveInvoice(match);
+              else createNewAddress(nextNet);
+            }}
+          >
+            {isTestnet ? 'Testnet' : 'Mainnet'}
+          </button>
         </div>
 
         <button
@@ -905,6 +1165,54 @@ export default function App() {
                 </button>
               </div>
 
+              {keys && (
+                <div className="sheet" style={{ marginTop: 16, padding: '12px 14px' }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      marginBottom: 8,
+                    }}
+                  >
+                    <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ink)' }}>
+                      Permanent private ID
+                    </span>
+                    <span className="list-muted" style={{ fontSize: 11.5 }}>
+                      {shortAddr(keys.meta_address)}
+                    </span>
+                  </div>
+                  <div className="btn-grid">
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-compact"
+                      style={{ width: '100%' }}
+                      onClick={() =>
+                        copyText('meta', keys.meta_address, 'st:ton: address copied')
+                      }
+                    >
+                      {copied === 'meta' ? <Check size={13} /> : <Copy size={13} />}
+                      {copied === 'meta' ? 'Copied' : 'Copy st:ton:'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-compact"
+                      style={{ width: '100%' }}
+                      onClick={() => {
+                        const base = `${window.location.origin}${window.location.pathname}`;
+                        const url = `${base}?pay=${encodeURIComponent(keys.meta_address)}${
+                          amount ? `&amount=${encodeURIComponent(amount.trim())}` : ''
+                        }&net=${isTestnet ? 'testnet' : 'mainnet'}`;
+                        copyText('paylink', url, 'Payment link copied');
+                      }}
+                    >
+                      {copied === 'paylink' ? <Check size={13} /> : <Link2 size={13} />}
+                      {copied === 'paylink' ? 'Copied' : 'Pay link'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <p
                 style={{
                   textAlign: 'center',
@@ -915,6 +1223,199 @@ export default function App() {
               >
                 Senders never see your main wallet or balance.
               </p>
+            </section>
+          )}
+
+          {/* TAB 2: SEND (2-WAY STEALTH TRANSFER + LIVE TESTNET REGISTRY ANNOUNCEMENT) */}
+          {tab === 'send' && (
+            <section>
+              <h1 className="title">Send privately</h1>
+              <p className="subtitle">
+                Paste a recipient&apos;s permanent <code>st:ton:</code> ID. Obvel derives a fresh
+                one-time Wallet W5 and publishes the announcement in one batch.
+              </p>
+
+              {!isTestnet && (
+                <div className="verdict warn" style={{ marginTop: 0, marginBottom: 14 }}>
+                  <div className="verdict-title">
+                    <ShieldAlert size={18} color="var(--warn)" />
+                    <span>Testnet-only in v0.1.0-alpha</span>
+                  </div>
+                  <p className="verdict-text">
+                    The on-chain announcement registry is currently deployed on TON Testnet. Switch
+                    to Testnet to send a live 2-way stealth payment.
+                  </p>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-compact"
+                    style={{ marginTop: 10 }}
+                    onClick={() => {
+                      haptic('selection');
+                      setIsTestnet(true);
+                    }}
+                  >
+                    Switch to Testnet
+                  </button>
+                </div>
+              )}
+
+              <input
+                className="field"
+                aria-label="Recipient st:ton meta-address"
+                placeholder="Paste recipient st:ton:…"
+                value={sendMeta}
+                onChange={(e) => {
+                  setSendMeta(e.target.value);
+                  setSendDone(null);
+                }}
+              />
+
+              {keys && (
+                <div className="chips">
+                  <button
+                    type="button"
+                    className="chip"
+                    onClick={() => {
+                      haptic('selection');
+                      setSendMeta(keys.meta_address);
+                      setSendDone(null);
+                    }}
+                  >
+                    Use my own ID (self-test)
+                  </button>
+                </div>
+              )}
+
+              <div className="preset-row" style={{ justifyContent: 'flex-start', marginTop: 10 }}>
+                {['0.1', '0.2', '0.5', '1'].map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    className={`preset-pill ${sendAmount === v ? 'active' : ''}`}
+                    onClick={() => {
+                      haptic('selection');
+                      setSendAmount(v);
+                    }}
+                  >
+                    {v} TON
+                  </button>
+                ))}
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.3fr', gap: 10, marginTop: 10 }}>
+                <input
+                  className="field"
+                  type="number"
+                  inputMode="decimal"
+                  aria-label="Amount in TON"
+                  placeholder="TON amount"
+                  value={sendAmount}
+                  onChange={(e) => setSendAmount(e.target.value)}
+                />
+                <input
+                  className="field"
+                  aria-label="Optional short note (max 48 bytes)"
+                  placeholder="Optional note (<=48B)"
+                  maxLength={48}
+                  value={sendNote}
+                  onChange={(e) => setSendNote(e.target.value)}
+                />
+              </div>
+
+              {sendMetaErr && (
+                <div style={{ color: 'var(--risk)', fontSize: 13, marginTop: 10 }}>
+                  {sendMetaErr}
+                </div>
+              )}
+
+              {sendDerived && (
+                <div className="sheet" style={{ marginTop: 14 }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      marginBottom: 8,
+                    }}
+                  >
+                    <span style={{ fontSize: 12.5, fontWeight: 600 }}>
+                      Derived one-time W5 wallet
+                    </span>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label="Derive fresh ephemeral address"
+                      onClick={() => {
+                        haptic('light');
+                        rerollSendDerivation(sendMeta, isTestnet);
+                      }}
+                    >
+                      <RefreshCw size={13} />
+                    </button>
+                  </div>
+                  <div className="list">
+                    <div className="list-row">
+                      <span className="list-muted">Stealth W5</span>
+                      <span className="list-val">{shortAddr(sendDerived.non_bounceable)}</span>
+                    </div>
+                    <div className="list-row">
+                      <span className="list-muted">View tag</span>
+                      <span className="list-val">
+                        0x{sendDerived.view_tag.toString(16).padStart(2, '0')}
+                      </span>
+                    </div>
+                    <div className="list-row">
+                      <span className="list-muted">Batch</span>
+                      <span className="list-val" style={{ fontSize: 12 }}>
+                        {sendAmount || '0'} TON + Registry announce
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ marginTop: 14 }}
+                disabled={sendingPrivate || !sendDerived || !isTestnet}
+                onClick={handleSendPrivately}
+              >
+                <Send size={16} />
+                {sendingPrivate
+                  ? 'Confirm in wallet…'
+                  : !connectedAddr
+                  ? 'Connect wallet to send'
+                  : `Send ${sendAmount || '0'} TON privately`}
+              </button>
+
+              {sendDone && (
+                <div className="verdict ok" style={{ marginTop: 14 }}>
+                  <div className="verdict-title">
+                    <ShieldCheck size={19} color="var(--ok)" />
+                    <span>Sent {sendDone.amountTon} TON privately</span>
+                  </div>
+                  <p className="verdict-text">
+                    Funded {shortAddr(sendDone.stealthAddress)} and published announcement (view tag
+                    0x{sendDone.viewTag.toString(16).padStart(2, '0')}) to the live Testnet
+                    registry.
+                  </p>
+                  <a
+                    href={`https://testnet.tonviewer.com/${sendDone.stealthAddress}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{
+                      display: 'inline-block',
+                      marginTop: 8,
+                      fontSize: 12.5,
+                      color: 'var(--ok)',
+                      textDecoration: 'underline',
+                    }}
+                  >
+                    View on Tonviewer Testnet →
+                  </a>
+                </div>
+              )}
             </section>
           )}
 
@@ -1100,6 +1601,57 @@ export default function App() {
                 </div>
               )}
 
+              {/* Live On-Chain Registry Scanner Bar (Web Worker) */}
+              <div className="sheet" style={{ marginBottom: 14, padding: '12px 14px' }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                  }}
+                >
+                  <div>
+                    <div
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        fontSize: 13,
+                        fontWeight: 600,
+                      }}
+                    >
+                      <Radar size={14} color={isTestnet ? 'var(--ok)' : 'var(--ink-dim)'} />
+                      <span>
+                        {isTestnet ? 'Live Testnet Registry' : 'Registry (Testnet only)'}
+                      </span>
+                    </div>
+                    <div className="list-muted" style={{ fontSize: 11.5, marginTop: 2 }}>
+                      {registryStatus ||
+                        (isTestnet
+                          ? `Contract ${shortAddr(TESTNET_REGISTRY_ADDRESS)} · 65B WASM Worker`
+                          : 'Switch to Testnet to scan live on-chain announcements')}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-compact"
+                    disabled={scanningRegistry}
+                    onClick={() => {
+                      haptic('light');
+                      if (!isTestnet) {
+                        setIsTestnet(true);
+                      } else {
+                        scanLiveRegistry();
+                      }
+                    }}
+                  >
+                    <RefreshCw size={12} />
+                    {scanningRegistry ? 'Scanning…' : isTestnet ? 'Scan' : 'Testnet'}
+                  </button>
+                </div>
+              </div>
+
               {/* Sliding Segmented Control */}
               <div className="segmented" role="tablist">
                 <div className={`segmented-thumb ${subTab === 'burners' ? 'right' : ''}`} />
@@ -1137,8 +1689,22 @@ export default function App() {
                     return (
                       <div key={inv.id} className="list-row">
                         <div>
-                          <div style={{ fontWeight: 500 }}>
-                            {inv.note || `Private address #${netInvoices.length - idx}`}
+                          <div style={{ fontWeight: 500, display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <span>{inv.note || `Private address #${netInvoices.length - idx}`}</span>
+                            {inv.discoveredOnChain && (
+                              <span
+                                style={{
+                                  fontSize: 10.5,
+                                  padding: '2px 6px',
+                                  borderRadius: 999,
+                                  background: 'rgba(16, 185, 129, 0.14)',
+                                  color: 'var(--ok)',
+                                  fontWeight: 600,
+                                }}
+                              >
+                                On-chain
+                              </span>
+                            )}
                           </div>
                           <div className="list-muted">{shortAddr(inv.non_bounceable)}</div>
                         </div>
@@ -1435,6 +2001,17 @@ export default function App() {
           >
             <QrCode size={19} />
             <span>Receive</span>
+          </button>
+          <button
+            type="button"
+            className={`dock-btn ${tab === 'send' ? 'active' : ''}`}
+            onClick={() => {
+              haptic('selection');
+              setTab('send');
+            }}
+          >
+            <Send size={18} />
+            <span>Send</span>
           </button>
           <button
             type="button"
